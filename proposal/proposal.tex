@@ -1,0 +1,123 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+
+\usepackage{iccv}
+\usepackage{times}
+\usepackage{epsfig}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{microtype}
+\usepackage[pagebackref=true,breaklinks=true,colorlinks,bookmarks=false,citecolor=blue,linkcolor=blue,urlcolor=blue]{hyperref}
+
+\iccvfinalcopy
+\def\iccvPaperID{Topic 6}
+\def\httilde{\mbox{\tt\raisebox{-.5ex}{\symbol{126}}}}
+
+\ificcvfinal\pagestyle{empty}\fi
+
+\begin{document}
+
+%%%%%%%%% TITLE & AUTHORS
+\title{AutoMix-VLM: Automated Component-Wise Mixed Precision for Vision-Language Models}
+
+\author{
+Chao Li \qquad Dyan Palmer \qquad Gabriel Alvarez \qquad Brandon Cuevas\\
+\vspace{2pt}\\
+CAP 6411 Computer Vision Systems, Fall 2026 (Topic 6)
+}
+
+\maketitle
+\ificcvfinal\thispagestyle{empty}\fi
+
+
+%%%%%%%%% 1. PROBLEM STATEMENT & MOTIVATION
+\section{Problem Statement \& Motivation}
+
+Deploying Vision-Language Models (VLMs) on edge hardware is constrained by available GPU memory. Multimodal models such as SmolVLM2-2.2B-Instruct~\cite{smolvlm22025} generally exceed the memory capacity of resource-constrained GPUs. Post-training quantization reduces weight memory to fit target hardware budgets, but uniform low-bit quantization noticeably degrades task accuracy.
+
+Multimodal architectures exhibit non-uniform sensitivity to quantization across their constituent modules. A VLM couples a vision transformer encoder, a multimodal projector, and an autoregressive language decoder. The vision encoder and projector transform continuous spatial features into language token representations. Numerical perturbations introduced in these early representation stages carry through autoregressive text generation, affecting performance on tasks that depend on fine visual detail, such as document understanding and optical character recognition. In contrast, deeper language decoder layers show higher tolerance to reduced precision.
+
+Allocating higher precision to sensitive visual modules while quantizing tolerant language layers can preserve task accuracy under a target memory budget. However, manually determining layer-wise bit-widths across dozens of transformer blocks is impractical and does not adapt across different device memory constraints.
+
+We propose \textbf{AutoMix-VLM}, a component-wise mixed-precision framework for VLMs. AutoMix-VLM profiles empirical layer sensitivity via feed-forward activation reconstruction on calibration data and determines module bit-width allocations through constrained optimization under a user-specified weight memory budget.
+
+
+%%%%%%%%% 2. RELATED WORK & STARTING CODEBASES
+\section{Related Work \& Starting Codebases}
+
+\textbf{Model Quantization \& Mixed Precision:} Post-training quantization (PTQ) compresses pretrained models without costly retraining. In language models, methods such as AWQ~\cite{lin2024awq} preserve salient weights based on activation distributions. To navigate accuracy-efficiency trade-offs, mixed-precision frameworks such as HAWQ~\cite{dong2020hawqv2} determine layer bit-widths analytically through second-order curvature traces, but require backpropagation and curvature estimation overhead. Recent multimodal studies such as VLM-PTQ~\cite{vlmpte2024} demonstrate that uniform quantization disproportionately damages visual tokens and cross-modal alignment. However, existing multimodal quantization strategies rely largely on uniform precisions or heuristic layer groupings. AutoMix-VLM addresses this limitation by formalizing mixed-precision allocation as a constrained optimization problem driven by lightweight feed-forward activation reconstruction.
+
+\textbf{Starting Codebases:} We implement our framework around SmolVLM2-2.2B-Instruct~\cite{smolvlm22025} using the Hugging Face Transformers ecosystem for multimodal architecture loading and PyTorch \texttt{torchao} for modular low-bit quantization routines.
+
+
+%%%%%%%%% 3. TECHNICAL APPROACH
+\section{Technical Approach}
+
+\subsection{Layer Sensitivity Profiling}
+We sample a lightweight multimodal calibration dataset $\mathcal{D}_{\text{calib}}$ of image-text pairs. We register forward hooks across target linear modules in the vision encoder, projection layer, and language decoder.
+
+For each target module $i$ and candidate precision $b \in \mathcal{C}$ (e.g., $\mathcal{C} = \{4, 8, 16\}$), we measure the local activation reconstruction error introduced by quantization:
+\begin{equation}
+    S_i(b) = \frac{1}{|\mathcal{D}_{\text{calib}}|} \sum_{x \in \mathcal{D}_{\text{calib}}} \left\| \mathbf{h}_i^{\text{FP16}}(x) - \mathbf{h}_i^{b}(x) \right\|_2^2
+\end{equation}
+where $\mathbf{h}_i^{\text{FP16}}(x)$ represents the reference FP16 activation and $\mathbf{h}_i^{b}(x)$ is the activation under candidate precision $b$, with $S_i(16) = 0$. The resulting metric $S_i(b)$ provides an empirical proxy for the feature reconstruction distortion of module $i$ operating at precision $b$ (which may be evaluated as raw or normalized reconstruction error).
+
+\subsection{Multiple-Choice Knapsack Formulation}
+Let $P_i$ denote the number of parameters in target module (or module group) $i$, and let $b_i \in \mathcal{C}$ denote its assigned bit-width. The physical memory required to store the weights of module $i$ is approximately $\frac{P_i \cdot b_i}{8}$ bytes. Given a target weight memory budget $\mathcal{B}_{\text{target}}$, the precision allocation problem is formulated as a Multiple-Choice Knapsack Problem (MCKP):
+\begin{equation}
+\begin{aligned}
+    \min_{\{b_i\}_{i=1}^M} \quad & \sum_{i=1}^{M} S_i(b_i) \\
+    \text{subject to} \quad & \sum_{i=1}^{M} \frac{P_i \cdot b_i}{8} \le \mathcal{B}_{\text{target}}, \quad b_i \in \mathcal{C}
+\end{aligned}
+\end{equation}
+Because each module selects exactly one precision from the candidate set $\mathcal{C}$, the optimal configuration $\{b_i^*\}_{i=1}^M$ can be computed efficiently using dynamic programming or standard integer knapsack solvers. The solver outputs the module-to-bit mapping corresponding to $\mathcal{B}_{\text{target}}$, and modules are quantized accordingly under the assigned precision configuration.
+
+
+%%%%%%%%% 4. EXPERIMENTS & EVALUATION PLAN
+\section{Experiments}
+
+\textbf{Target Model:} SmolVLM2-2.2B-Instruct~\cite{smolvlm22025}.
+
+\textbf{Datasets:} MS-COCO 2017 (calibration), TextVQA~\cite{singh2019textvqa}, and POPE~\cite{li2023pope}.
+
+\textbf{Accuracy Metrics:} Top-1 Accuracy, Precision, Recall, and F1-Score.
+
+\textbf{Efficiency Metrics:} Peak VRAM, Host RAM, Time to First Token (TTFT), and Decoding Throughput.
+
+\textbf{Compute Plan:} All experiments execute on a single Google Colab Tesla T4 GPU equipped with 15\,GB VRAM. SmolVLM2-2.2B requires approximately 4.4\,GB VRAM in FP16, fitting comfortably within this resource limit. Feasibility on edge hardware such as laptops is evaluated by profiling peak memory usage.
+
+\textbf{Baselines:} Uncompressed FP16, Uniform INT8, and Uniform INT4.
+
+
+%%%%%%%%% 5. PROJECT TIMELINE
+\section{Project Timeline}
+
+\textbf{Phase 1 (Oct 6 -- Oct 18):} Environment setup, baseline reproduction across FP16, INT8, and INT4, and implementation of the memory telemetry harness.
+
+\textbf{Phase 2 (Oct 19 -- Nov 1):} Architectural decomposition of SmolVLM2, forward hook instrumentation, and layer-wise sensitivity profiling on calibration samples.
+
+\textbf{Phase 3 (Nov 2 -- Nov 15):} Implementation of the knapsack precision optimizer, mixed-precision model quantization, and target budget allocation.
+
+\textbf{Phase 4 (Nov 16 -- Nov 30):} Downstream task evaluation on TextVQA and POPE benchmarks, hardware memory audit, comparative analysis, and final report compilation.
+
+
+%%%%%%%%% 6. DIVISION OF LABOR
+\section{Division of Labor}
+
+\textbf{Member 1:} Model architecture decomposition, activation hook instrumentation, and integration with low-bit quantization routines.
+
+\textbf{Member 2:} Multimodal calibration data pipeline, layer-wise activation reconstruction error profiling, and sensitivity matrix generation.
+
+\textbf{Member 3:} Multiple-Choice Knapsack Problem mathematical modeling, optimization solver implementation, and bit-width configuration search.
+
+\textbf{Member 4:} Downstream benchmark evaluation on TextVQA and POPE, physical memory and latency profiling, and baseline comparative analysis.
+
+%%%%%%%%% REFERENCES
+{\small
+\bibliographystyle{ieee_fullname}
+\bibliography{references}
+}
+
+\end{document}
