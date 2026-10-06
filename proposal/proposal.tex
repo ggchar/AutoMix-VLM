@@ -23,7 +23,7 @@
 \title{AutoMix-VLM: Automated Component-Wise Mixed Precision for Vision-Language Models}
 
 \author{
-Chao Li \qquad Dyan Palmer \qquad Gabriel Alvarez \qquad Brandon Cuevas\\
+Chao Li \qquad Gabriel Alvarez \qquad Dylan Palmer \qquad Brandon Cuevas\\
 \vspace{2pt}\\
 CAP 6411 Computer Vision Systems, Fall 2026 (Topic 6)
 }
@@ -106,13 +106,13 @@ Because each module selects exactly one precision from the candidate set $\mathc
 %%%%%%%%% 6. DIVISION OF LABOR
 \section{Division of Labor}
 
-\textbf{Member 1:} Model architecture decomposition, activation hook instrumentation, and integration with low-bit quantization routines.
+\textbf{Chao Li:} Model architecture decomposition, activation hook instrumentation, and integration with low-bit quantization routines.
 
-\textbf{Member 2:} Multimodal calibration data pipeline, layer-wise activation reconstruction error profiling, and sensitivity matrix generation.
+\textbf{Gabriel Alvarez:} Multimodal calibration data pipeline, layer-wise activation reconstruction error profiling, and sensitivity matrix generation.
 
-\textbf{Member 3:} Multiple-Choice Knapsack Problem mathematical modeling, optimization solver implementation, and bit-width configuration search.
+\textbf{Dylan Palmer:} Multiple-Choice Knapsack Problem mathematical modeling, optimization solver implementation, and bit-width configuration search.
 
-\textbf{Member 4:} Downstream benchmark evaluation on TextVQA and POPE, physical memory and latency profiling, and baseline comparative analysis.
+\textbf{Brandon Cuevas:} Downstream benchmark evaluation on TextVQA and POPE, physical memory and latency profiling, and baseline comparative analysis.
 
 %%%%%%%%% REFERENCES
 {\small
