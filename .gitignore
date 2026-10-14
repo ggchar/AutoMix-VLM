@@ -66,4 +66,13 @@ checkpoints/
 
 # Local private notes and personal docs
 .local_notes/
+.submit/
 
+# Data, cache, logs & outputs
+data/
+datasets/
+.cache/
+logs/
+output/
+outputs/
+.env
