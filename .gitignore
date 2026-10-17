@@ -75,4 +75,5 @@ datasets/
 logs/
 output/
 outputs/
+scratch/
 .env
