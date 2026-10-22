@@ -79,18 +79,41 @@ flowchart TB
 ### 3.1 Sensitivity Profiler
 - **Input:** Original FP16 Model Checkpoint, layer catalog template (`sensitivity_data/sensitivity_data_template.json`), calibration dataset (TextVQA + POPE)
 - **Output:** Populated Sensitivity Lookup Table (`outputs/sensitivity/sensitivity_lut_*.json`)
+- **Workflow:**
+  1. Load the layer catalog template (`sensitivity_data_template.json`) and the original uncompressed FP16 model.
+  2. Sample a balanced calibration set from TextVQA and POPE datasets.
+  3. Execute forward inference, computing the NMSE for all candidate quantization configurations across every linear layer.
+  4. Continue processing batches until layer-wise sensitivity scores converge.
+  5. Save the final sensitivity results into `sensitivity_lut_*.json`.
+  6. Provide the generated lookup table to the Optimal Mixed-Precision Solver.
 
 ### 3.2 Optimal Mixed-Precision Solver
 - **Input:** Target weight memory budget $\mathcal{B}_{\text{target}}$, populated sensitivity lookup table from Sensitivity Profiler
 - **Output:** Mixed-precision configuration file (`quantization_configs/smolvlm2_automix_<budget>.json`)
+- **Workflow:**
+  1. Load the populated sensitivity lookup table and target memory budget.
+  2. Formulate the precision selection across all candidate layers as a constrained optimization problem.
+  3. Solve for the global optimal layer-wise precision assignment satisfying the target memory budget.
+  4. Export the resolved mixed-precision configuration file to `quantization_configs/`.
+  5. Pass the configuration file to the Model Quantizer.
 
 ### 3.3 Model Quantizer
 - **Input:** Original FP16 Model Checkpoint, assigned precision configuration (`quantization_configs/`)
 - **Output:** Quantized model weights matching target hardware constraints
+- **Workflow:**
+  1. Load the original FP16 model checkpoint.
+  2. Read the assigned layer-wise precision configuration.
+  3. Quantize each linear layer according to its designated bit-width and group size.
+  4. Produce the compressed mixed-precision model ready for deployment.
 
 ### 3.4 Evaluation Suite
 - **Input:** Target model (original uncompressed FP16 baseline or quantized variant), downstream test datasets (TextVQA, POPE)
 - **Output:** Downstream task accuracy and physical hardware efficiency metrics (Peak VRAM, latency, throughput)
+- **Workflow:**
+  1. Load the target model (uncompressed FP16 baseline or compressed mixed-precision variant).
+  2. Run downstream evaluations on TextVQA and POPE to measure task accuracy.
+  3. Profile physical execution metrics (peak GPU VRAM, host RAM, TTFT, and generation throughput).
+  4. Compare performance across configurations to analyze accuracy-efficiency tradeoffs.
 
 ---
 
