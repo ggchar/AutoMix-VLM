@@ -74,6 +74,25 @@ flowchart TB
 
 ---
 
+## Quickstart
+
+### 1. Installation
+```bash
+# Clone the repository (use your GitHub token if accessing the private repository)
+git clone https://<GITHUB_TOKEN>@github.com/ggchar/AutoMix-VLM.git
+cd AutoMix-VLM
+pip install -r requirements.txt
+```
+
+### 2. Run End-to-End Pipeline
+Execute the minimal end-to-end multimodal inference pipeline:
+```bash
+python src/examples/quickstart_pipeline.py
+```
+Alternatively, open and run `src/examples/quickstart_pipeline.ipynb` directly in Jupyter or Google Colab.
+
+---
+
 ## 3. Component Deep Dive
 
 ### 3.1 Sensitivity Profiler
@@ -118,7 +137,6 @@ flowchart TB
 ---
 
 ## 4. System Data Contracts & File Schemas
-
 To facilitate decoupled development across team members, the system defines two canonical JSON contracts:
 
 ### 4.1 Sensitivity Lookup Table Contract (`sensitivity_data/sensitivity_data_template.json`)
@@ -288,6 +306,11 @@ AutoMix-VLM is benchmarked against four representative configurations:
 
 ```
 AutoMix-VLM/
+├── src/                       # Core implementation
+│   ├── constants.py           # Unified repository paths and constants
+│   ├── dataloader/            # Dataset loaders, downloaders, and VLMSample formatters
+│   ├── models/                # Model checkpoint loader and input preparers
+│   └── examples/              # Quickstart pipeline script and notebook
 ├── model_info/                # Model architecture & linear module inventory
 │   └── module_inventory.json             # 332-layer linear module inventory
 ├── quantization_configs/      # Precision configuration JSON blueprints
