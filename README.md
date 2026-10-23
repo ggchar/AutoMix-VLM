@@ -184,7 +184,7 @@ To facilitate decoupled development across team members, the system defines two 
 
 **Field Descriptions:**
 - `component`: Architectural module category (`"vision"`, `"connector"`, `"text"`, `"lm_head"`).
-- `params`: Number of elements in the weight tensor ($\text{out\_features} \times \text{in\_features}$).
+- `params`: Number of elements in the weight tensor (`out_features` × `in_features`).
 - `candidates`: Array of candidate quantizations for this layer:
   - `bits`: Bit-width ($16$, $8$, or $4$).
   - `group_size`: Quantization group size ($0$ for per-channel symmetric, or $128, 64, 32$ for group-wise).
