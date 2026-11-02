@@ -18,34 +18,35 @@ DEFAULT_UNIT = 16 * 1024     ## DP resolution in bytes
 
 ## Exceptions
 class InfeasibleBudget(ValueError):
+    """Budget is below the smallest reachable weight memory.""" ## DO NOT REMOVE THIS, CAUSE EROR FOR SOME REASONS 
 
-    @dataclass(frozen=True)
-    class Option:
-        bits: int
-        group_size: int
-        size: int       ## bytes
-        error: float    ## NMSE
+@dataclass(frozen=True)
+class Option:
+    bits: int
+    group_size: int
+    size: int       ## bytes
+    error: float    ## NMSE
 
 
-    @dataclass
-    class Solution:
-        names: list
-        options: list           ## chosen Option per layer, aligned with names
-        fixed_bytes: int
-        budget_bytes: int
-        unit: int               ## DP unit used in bytes (0 = budget loose, no DP needed)
+@dataclass
+class Solution:
+    names: list
+    options: list           ## chosen Option per layer, aligned with names
+    fixed_bytes: int
+    budget_bytes: int
+    unit: int               ## DP unit used in bytes (0 = budget loose, no DP needed)
 
-        @property
-        def total_bytes(self) -> int:
-            return self.fixed_bytes + sum(o.size for o in self.options)
+    @property
+    def total_bytes(self) -> int:
+        return self.fixed_bytes + sum(o.size for o in self.options)
 
-        @property
-        def total_error(self) -> float:
-            return sum(o.error for o in self.options)
+    @property
+    def total_error(self) -> float:
+        return sum(o.error for o in self.options)
 
-        def modules(self) -> dict:
-            return {n: {"bits": o.bits, "group_size": o.group_size}
-                    for n, o in zip(self.names, self.options)}
+    def modules(self) -> dict:
+        return {n: {"bits": o.bits, "group_size": o.group_size}
+                for n, o in zip(self.names, self.options)}
 
 
 ## Remove dominated candidates (size ascending, error strictly decreasing) to reduce DP table size.
