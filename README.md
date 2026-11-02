@@ -105,21 +105,11 @@ python src/quantization/model_compressor.py \
 | `--source_model_dir` | no | `checkpoints/SmolVLM2-2.2B-Instruct` |
 | `--output_dir` | no | `checkpoints/<precision_tag>_<timestamp>/` |
 
-The same call from Python:
+Or run the end-to-end quantization and inference example script:
 
-```python
-from src.quantization import quantize_vlm_checkpoint
-from src.models import load_vlm_checkpoint
-
-out = quantize_vlm_checkpoint(
-    config_path="smolvlm2_uniform_int4.json",
-    source_model_dir="checkpoints/SmolVLM2-2.2B-Instruct",
-    output_dir="checkpoints/SmolVLM2-Uniform-INT4",
-)
-model, processor = load_vlm_checkpoint(out)
+```bash
+python src/examples/quickstart_quantization.py
 ```
-
-`out` contains `model.safetensors`, `automix_quant.json`, and the copied processor files. `load_vlm_checkpoint` loads that directory the same way as the original model. Each entry in the config is 16-bit (left unchanged), INT8, or INT4. `group_size` is `0` for per-channel, or `128`, `64`, or `32`. Ready configs are `smolvlm2_uniform_int8.json`, `smolvlm2_uniform_int4.json`, and any Optimal Precision Config in `quantization_configs/`. The JSON fields are in section 4.2.
 
 ---
 
