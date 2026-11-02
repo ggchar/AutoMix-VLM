@@ -1,7 +1,7 @@
 {
   "precision_tag": "SmolVLM2-Uniform-INT8",
   "target_budget_gib": 2.45,
-  "total_quantizable_layers": 331,
+  "total_quantizable_layers": 332,
   "modules": {
     "model.connector.modality_projection.proj": {
       "bits": 8,
@@ -1324,6 +1324,10 @@
       "group_size": 0
     },
     "model.text_model.layers.23.mlp.down_proj": {
+      "bits": 8,
+      "group_size": 0
+    },
+    "lm_head": {
       "bits": 8,
       "group_size": 0
     }
