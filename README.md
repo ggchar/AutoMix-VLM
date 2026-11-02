@@ -17,19 +17,17 @@ When deploying Vision-Language Models like SmolVLM2-2.2B-Instruct on memory-cons
 2. **Human Trial-and-Error Does Not Scale:** Given an overall hardware memory budget, finding the optimal quantization configuration by hand relies on human expertise and trial-and-error. This manual process is labor-consuming and cannot adapt to continuous hardware limits.
 
 ### Our Solution: Automated Mixed Precision
-To resolve these challenges, we propose AutoMix-VLM, an automated component-wise mixed-precision framework. It allows users to find the optimal quantization strategy for any given memory target instantly.
-
-By analyzing the sensitivity of each component, AutoMix-VLM determines the optimal precision configuration and generates compressed model weights. These compressed weights can be deployed directly on resource-constrained devices without runtime compilation overhead.
+To resolve these challenges, we propose AutoMix-VLM, an automated component-wise mixed-precision framework. Given a memory budget, it selects one precision for every layer so that the total sensitivity error is minimized, then exports a quantized model that runs without retraining.
 
 ---
 
 ## 2. System Architecture
 
-The AutoMix-VLM pipeline operates in four sequential steps:
-1. **Sensitivity Profiling:** Analyzes the precision sensitivity of each component to produce a lookup table.
-2. **Precision Allocation:** Solves for the optimal quantization configuration based on a given memory budget and the lookup table.
-3. **Weight Quantization:** Generates compressed model weights according to the assigned precision configuration.
-4. **Runtime Execution:** Loads the compressed weights and configuration to perform inference on the target device.
+The AutoMix-VLM pipeline has four modules:
+1. **Sensitivity Profiler:** Reads Calibration Data and the Original Model, and writes a Sensitivity Table.
+2. **Precision Allocator:** Reads the Sensitivity Table and a Memory Budget, and writes an Optimal Precision Config. Optimal means the minimum total sensitivity error under that budget.
+3. **Model Compressor:** Reads the Optimal Precision Config and the Original Model, and writes a Quantized Model.
+4. **Inference Engine:** Loads the Quantized Model and runs Vision-Language Tasks. User questions, image description, TextVQA, POPE, and the memory probe all use this path.
 
 ```mermaid
 flowchart TB
@@ -37,24 +35,24 @@ flowchart TB
         CALIB(["Calibration Data"])
         BASE_M(["Original Model"])
         PROF["<div style='width:260px;text-align:center;'>① Sensitivity Profiler</div>"]
-        OUT_LUT["<div style='width:260px;text-align:center;'>Sensitivity Lookup Table</div>"]
+        OUT_LUT["<div style='width:260px;text-align:center;'>Sensitivity Table</div>"]
         CALIB --> PROF
         BASE_M --> PROF
         PROF --> OUT_LUT
     end
 
     subgraph STEP2["<div style='width:360px;text-align:left;font-weight:bold;'>Step 2</div>"]
-        IN_BUDGET(["Target Memory Budget"])
+        IN_BUDGET(["Memory Budget"])
         ALLOC["<div style='width:260px;text-align:center;'>② Precision Allocator</div>"]
-        OUT_CONFIG["<div style='width:260px;text-align:center;'>Precision Configuration</div>"]
+        OUT_CONFIG["<div style='width:260px;text-align:center;'>Optimal Precision Config</div>"]
         IN_BUDGET --> ALLOC
         OUT_LUT --> ALLOC
         ALLOC --> OUT_CONFIG
     end
 
     subgraph STEP3["<div style='width:360px;text-align:left;font-weight:bold;'>Step 3</div>"]
-        IN_BASE(["Original Model Weights"])
-        QUANT["<div style='width:260px;text-align:center;'>③ Model Quantizer</div>"]
+        IN_BASE(["Original Model"])
+        QUANT["<div style='width:260px;text-align:center;'>③ Model Compressor</div>"]
         OUT_WEIGHT["<div style='width:260px;text-align:center;'>Quantized Model</div>"]
         IN_BASE --> QUANT
         OUT_CONFIG --> QUANT
@@ -63,7 +61,7 @@ flowchart TB
 
     subgraph STEP4["<div style='width:360px;text-align:left;font-weight:bold;'>Step 4</div>"]
         RUNTIME["<div style='width:260px;text-align:center;'>④ Inference Engine</div>"]
-        OUT_INFER(["Task Predictions & Physical Metrics"])
+        OUT_INFER(["Vision-Language Tasks"])
         OUT_WEIGHT --> RUNTIME
         RUNTIME --> OUT_INFER
     end
@@ -91,58 +89,61 @@ python src/examples/quickstart_pipeline.py
 ```
 Alternatively, open and run `src/examples/quickstart_pipeline.ipynb` directly in Jupyter or Google Colab.
 
+### 3. Quantize a Model
+`src/quantization` reads a precision config and the original checkpoint, then writes a quantized checkpoint. A CUDA GPU is required. `--config_path` is a file path, or a filename under `quantization_configs/`.
+
+```bash
+python src/quantization/model_compressor.py \
+  --config_path smolvlm2_uniform_int4.json \
+  --source_model_dir checkpoints/SmolVLM2-2.2B-Instruct \
+  --output_dir checkpoints/SmolVLM2-Uniform-INT4
+```
+
+| Argument | Required | Default |
+|---|---|---|
+| `--config_path` | yes | — |
+| `--source_model_dir` | no | `checkpoints/SmolVLM2-2.2B-Instruct` |
+| `--output_dir` | no | `checkpoints/<precision_tag>_<timestamp>/` |
+
+Or run the end-to-end quantization and inference example script:
+
+```bash
+python src/examples/quickstart_quantization.py
+```
+
 ---
 
 ## 3. Component Deep Dive
 
 ### 3.1 Sensitivity Profiler
-- **Input:** Original FP16 Model Checkpoint, layer catalog template (`sensitivity_data/sensitivity_data_template.json`), calibration dataset (TextVQA + POPE)
-- **Output:** Populated Sensitivity Lookup Table (`outputs/sensitivity/sensitivity_lut_*.json`)
-- **Workflow:**
-  1. Load the layer catalog template (`sensitivity_data_template.json`) and the original uncompressed FP16 model.
-  2. Sample a balanced calibration set from TextVQA and POPE datasets.
-  3. Execute forward inference, computing the NMSE for all candidate quantization configurations across every linear layer.
-  4. Continue processing batches until layer-wise sensitivity scores converge.
-  5. Save the final sensitivity results into `sensitivity_lut_*.json`.
-  6. Provide the generated lookup table to the Optimal Mixed-Precision Solver.
+- **Role:** Measure how much each candidate precision changes each layer, and fill the Sensitivity Table.
+- **Input:** Calibration Data, Original Model, and the empty table `sensitivity_data/sensitivity_data_template.json`.
+- **Output:** Sensitivity Table, written as `sensitivity_data/sensitivity_lut_*.json`.
 
-### 3.2 Optimal Mixed-Precision Solver
-- **Input:** Target weight memory budget $\mathcal{B}_{\text{target}}$, populated sensitivity lookup table from Sensitivity Profiler
-- **Output:** Mixed-precision configuration file (`quantization_configs/smolvlm2_automix_<budget>.json`)
-- **Workflow:**
-  1. Load the populated sensitivity lookup table and target memory budget.
-  2. Formulate the precision selection across all candidate layers as a constrained optimization problem.
-  3. Solve for the global optimal layer-wise precision assignment satisfying the target memory budget.
-  4. Export the resolved mixed-precision configuration file to `quantization_configs/`.
-  5. Pass the configuration file to the Model Quantizer.
+### 3.2 Precision Allocator
+- **Role:** Under the Memory Budget, choose one precision per layer so the total sensitivity error is minimized.
+- **Input:** Sensitivity Table, Memory Budget.
+- **Output:** Optimal Precision Config, written under `quantization_configs/`.
 
-### 3.3 Model Quantizer
-- **Input:** Original FP16 Model Checkpoint, assigned precision configuration (`quantization_configs/`)
-- **Output:** Quantized model weights matching target hardware constraints
-- **Workflow:**
-  1. Load the original FP16 model checkpoint.
-  2. Read the assigned layer-wise precision configuration.
-  3. Quantize each linear layer according to its designated bit-width and group size.
-  4. Produce the compressed mixed-precision model ready for deployment.
+### 3.3 Model Compressor
+- **Role:** Apply the Optimal Precision Config to the Original Model and write a runnable Quantized Model.
+- **Input:** Original Model, Optimal Precision Config.
+- **Output:** Quantized Model directory: `model.safetensors` plus `automix_quant.json`. `load_vlm_checkpoint` loads it the same way as the Original Model.
 
-### 3.4 Evaluation Suite
-- **Input:** Target model (original uncompressed FP16 baseline or quantized variant), downstream test datasets (TextVQA, POPE)
-- **Output:** Downstream task accuracy and physical hardware efficiency metrics (Peak VRAM, latency, throughput)
-- **Workflow:**
-  1. Load the target model (uncompressed FP16 baseline or compressed mixed-precision variant).
-  2. Run downstream evaluations on TextVQA and POPE to measure task accuracy.
-  3. Profile physical execution metrics (peak GPU VRAM, host RAM, TTFT, and generation throughput).
-  4. Compare performance across configurations to analyze accuracy-efficiency tradeoffs.
+### 3.4 Evaluation
+- **Role:** Run TextVQA, POPE, and the memory probe on one generation path, and record the result.
+- **Input:** Original Model or Quantized Model, and one task: TextVQA, POPE, or the memory probe.
+- **Output:** Task accuracy for TextVQA and POPE. For the memory probe: peak memory and generation speed.
 
 ---
 
 ## 4. System Data Contracts & File Schemas
 To facilitate decoupled development across team members, the system defines two canonical JSON contracts:
 
-### 4.1 Sensitivity Lookup Table Contract (`sensitivity_data/sensitivity_data_template.json`)
+### 4.1 Sensitivity Table (`sensitivity_data/sensitivity_data_template.json`)
 - **Producer:** Sensitivity Profiler
-- **Consumer:** Optimal Mixed-Precision Solver
-- **Description:** Defines the global catalog of all 332 quantizable linear layers, architectural components, candidate precision configurations, parameter volumes, physical byte footprints, and placeholder errors (`1000000.0` Big-M penalty initially; populated with 8-decimal fixed NMSE floats by the profiler).
+- **Consumer:** Precision Allocator
+- **Description:** The Sensitivity Table. It lists all 332 quantizable linear layers, architectural components, candidate precision configurations, parameter volumes, physical byte footprints, and placeholder errors (`1000000.0` Big-M penalty initially; populated with 8-decimal fixed NMSE floats by the Sensitivity Profiler).
 
 ```json
 {
@@ -168,13 +169,13 @@ To facilitate decoupled development across team members, the system defines two 
           "bits": 8,
           "group_size": 128,
           "error": 0.00001036,
-          "size_bytes": 1347840
+          "size_bytes": 1358208
         },
         {
           "bits": 4,
           "group_size": 128,
           "error": 0.00114479,
-          "size_bytes": 684288
+          "size_bytes": 694656
         }
       ]
     }
@@ -187,40 +188,42 @@ To facilitate decoupled development across team members, the system defines two 
 - `params`: Number of elements in the weight tensor (`out_features` × `in_features`).
 - `candidates`: Array of candidate quantizations for this layer:
   - `bits`: Bit-width ($16$, $8$, or $4$).
-  - `group_size`: Quantization group size ($0$ for per-channel symmetric, or $128, 64, 32$ for group-wise).
-  - `error`: Normalized Mean Squared Error (NMSE) between FP16 output and simulated quantized output.
+  - `group_size`: Quantization group size ($0$ for per-channel, or $128, 64, 32$ for group-wise). Both INT8 and INT4 use asymmetric quantization.
+  - `error`: Normalized Mean Squared Error (NMSE) between FP16 output and simulated quantized output. FP16 is $0$. A value of `1000000.0` is a large penalty marking the candidate as infeasible, so the Precision Allocator never selects it.
   - `size_bytes`: Weight storage footprint including scale and zero-point metadata overhead.
 
 ---
 
-### 4.2 Precision Configuration Contract (`quantization_configs/precision_config_template.json`)
-- **Producer:** Optimal Mixed-Precision Solver
-- **Consumer:** Model Quantizer
-- **Description:** The deployment blueprint specifying the exact precision selected for each layer. The Model Quantizer reads this file and directly dispatches `torchao` quantization filters.
+### 4.2 Optimal Precision Config (`quantization_configs/precision_config_template.json`)
+- **Producer:** Precision Allocator
+- **Consumer:** Model Compressor
+- **Description:** The Optimal Precision Config. It records the precision selected for each layer under the Memory Budget. The Model Compressor reads this file and replaces each INT8/INT4 layer with a packed quantized layer.
 
 ```json
 {
-  "model_name": "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
-  "total_layers": 332,
-  "layers": {
+  "precision_tag": "SmolVLM2-AutoMix-Example",
+  "target_budget_gib": 2.0,
+  "total_quantizable_layers": 332,
+  "modules": {
     "model.vision_model.encoder.layers.0.self_attn.k_proj": {
       "bits": 4,
-      "group_size": 128,
-      "component": "vision"
+      "group_size": 128
     },
-    "model.text_model.lm_head": {
+    "lm_head": {
       "bits": 16,
-      "group_size": 0,
-      "component": "lm_head"
+      "group_size": 0
     }
   }
 }
 ```
 
 **Field Descriptions:**
-- `bits`: Target bit-width for the layer ($16$ for unquantized FP16, $8$ for INT8, $4$ for INT4).
-- `group_size`: Target grouping ($0$ for per-channel, or $128, 64, 32$).
-- `component`: Informational tag indicating the component hierarchy.
+- `precision_tag`: Name of the configuration, also used to name the exported model directory.
+- `target_budget_gib`: Target memory budget (GiB).
+- `total_quantizable_layers`: Number of layers listed in `modules`.
+- `modules`: Precision assigned to each quantizable layer, keyed by module name:
+  - `bits`: Target bit-width for the layer ($16$ for unquantized FP16, $8$ for INT8, $4$ for INT4).
+  - `group_size`: Target grouping ($0$ for per-channel, or $128, 64, 32$).
 
 ---
 
@@ -238,8 +241,8 @@ $$
 - $i \in \{1, \dots, M\}$: Quantizable module index across vision encoder, multimodal connector, language decoder, and language model head ($M=332$).
 - $\mathbf{X}_i(x)$: Input activation tensor into linear module $i$ under pristine FP16 forward execution.
 - $\mathbf{Y}_i^{\text{FP16}}(x)$: Reference output activation tensor ($\mathbf{X}_i(x) \mathbf{W}_i^T$) under uncompressed FP16 precision.
-- $\hat{\mathbf{W}}_i^{b, G}$: Vectorized simulated quantized weight tensor under candidate bit-width $b$ and group size $G$.
-- $S_i(b, G)$: Normalized reconstruction sensitivity score serialized into the sensitivity LUT.
+- $\hat{\mathbf{W}}_i^{b, G}$: Vectorized simulated quantized weight tensor under candidate bit-width $b$ and group size $G$, using asymmetric quantization with one scale and one zero-point per group.
+- $S_i(b, G)$: Normalized reconstruction sensitivity score written into the Sensitivity Table.
 
 ### 5.2 Multiple-Choice Knapsack Formulation (MCKP)
 Given a target weight memory budget $\mathcal{B}_{\text{target}}$ in bytes, precision allocation across all $M=332$ candidate modules is formulated as a Multiple-Choice Knapsack Problem (MCKP):
@@ -255,10 +258,10 @@ $$
 - $M$: Total number of quantizable candidate modules ($M=332$).
 - $\mathcal{C}$: Candidate precision set containing $9$ configurations: $\text{FP16}$, $\text{INT8 } (G \in \{0, 128, 64, 32\})$, and $\text{INT4 } (G \in \{0, 128, 64, 32\})$.
 - $(b_i, G_i)$: Precision decision pair selected for module $i$, where each module must select exactly one option ($\sum_{c \in \mathcal{C}} x_{i,c} = 1$).
-- $\mathcal{B}_{\text{target}}$: User-specified target weight memory limit in bytes (e.g., $2.0 \text{ GiB}$, $2.5 \text{ GiB}$, $3.0 \text{ GiB}$).
+- $\mathcal{B}_{\text{target}}$: User-specified memory budget. The goal is to keep peak GPU memory within this budget.
 - $\text{Size}_i(b_i, G_i)$: Physical byte footprint of module $i$ under configuration $(b_i, G_i)$, including quantized weight tensor storage and grouping scale/zero-point metadata overhead.
 
-Because each module selects exactly one candidate from $\mathcal{C}$, the optimal global allocation is solved deterministically in under one second on CPU via dynamic programming or branch-and-bound integer optimization, producing Pareto-optimal mixed-precision configurations.
+Because each layer selects exactly one candidate from $\mathcal{C}$, the Precision Allocator solves this once on CPU with dynamic programming. The result is the Optimal Precision Config: the assignment with the smallest total sensitivity error that still fits in $\mathcal{B}_{\text{target}}$.
 
 ---
 
@@ -269,7 +272,7 @@ Multimodal quantization affects perceptual visual grounding and text generation 
 
 | Benchmark | Target Capability | Evaluation Metrics |
 |---|---|---|
-| **TextVQA** | Fine-grained OCR, document reading, and visual question answering | Top-1 Accuracy (%) |
+| **TextVQA** | Fine-grained OCR, document reading, and visual question answering | VQA Soft Accuracy (%) |
 | **POPE** | Object existence probing and hallucination resistance across random, popular, and adversarial splits | Accuracy (%), Precision, Recall, F1, Yes-Ratio |
 
 ### 6.2 Physical Hardware Efficiency Metrics
@@ -277,17 +280,16 @@ All efficiency metrics are profiled on physical hardware (NVIDIA CUDA GPU, ≥12
 
 | Metric | Measurement Scope | Unit |
 |---|---|---|
-| **Peak VRAM** | Maximum physical GPU memory allocated (`torch.cuda.max_memory_allocated()`) | GB |
+| **Peak VRAM** | Maximum physical GPU memory used while the model is loaded and generating | GB |
 | **Host RAM** | Peak host system RAM consumed during weight loading and inference | GB |
 | **Time to First Token (TTFT)** | Latency from prompt ingestion through visual prefill to the first generated token | ms |
 | **Decoding Throughput** | Sustained autoregressive generation speed during text decoding | tokens/s |
 
 ### 6.3 Baseline Comparisons & Budget Sweeps
-AutoMix-VLM is benchmarked against four representative configurations:
-1. **Uncompressed FP16 Baseline:** Reference quality baseline using the original SmolVLM2-2.2B-Instruct model (~4.4 GB weight footprint).
-2. **Uniform Quantization Baselines:** Standard uniform post-training quantization applying uniform INT8 (~2.2 GB) and uniform INT4 (~1.2 GB) across all modules.
-3. **Rule-Based Heuristic Baseline:** Conventional handcrafted mixed-precision preserving vision and connector in FP16 while quantizing language layers to INT4.
-4. **AutoMix-VLM Continuous Budget Sweeps:** Sweeping target weight memory limits $\mathcal{B}_{\text{target}} \in [1.2, 4.4]$\,GB to construct the empirical Pareto frontier of downstream task accuracy versus real peak VRAM.
+AutoMix-VLM is benchmarked against three representative configurations:
+1. **Uncompressed FP16 Baseline:** Reference quality baseline using the original SmolVLM2-2.2B-Instruct model (~4.19 GiB weight footprint).
+2. **Uniform Quantization Baselines:** Standard uniform post-training quantization applying per-channel INT8 (~2.19 GiB) and per-channel INT4 (~1.19 GiB) across all modules.
+3. **AutoMix-VLM Continuous Budget Sweeps:** Sweeping a range of memory budgets $\mathcal{B}_{\text{target}}$ to construct the empirical Pareto frontier of downstream task accuracy versus real peak VRAM.
 
 ---
 
@@ -296,8 +298,8 @@ AutoMix-VLM is benchmarked against four representative configurations:
 | Phase | Window | Focus Areas | Deliverables |
 |---|---|---|---|
 | **Phase 1** | Oct 6 – Oct 18 | Environment setup, baseline reproduction across FP16, INT8, and INT4, and real-hardware profiling harness | Baseline logs, automated timing & VRAM measurement scripts |
-| **Phase 2** | Oct 19 – Nov 1 | Model architectural decomposition, PyTorch forward hook instrumentation, and adaptive hybrid sensitivity profiling | `sensitivity_data_template.json`, populated LUT on TextVQA + POPE |
-| **Phase 3** | Nov 2 – Nov 15 | Optimal mixed-precision solver implementation, `torchao` module filter dispatch, and continuous budget sweeps | `precision_config.json`, mixed-precision models, empirical Pareto curves |
+| **Phase 2** | Oct 19 – Nov 1 | Model structure and the Sensitivity Table | `sensitivity_data_template.json`, populated Sensitivity Table |
+| **Phase 3** | Nov 2 – Nov 15 | Precision Allocator, Model Compressor, and continuous budget sweeps | Optimal Precision Configs, Quantized Models, empirical Pareto curves |
 | **Phase 4** | Nov 16 – Nov 30 | Full benchmark scoring on TextVQA and POPE, ablation studies, system audit, and final report preparation | Final project report, presentation slides, reproducible code |
 
 ---
@@ -306,22 +308,24 @@ AutoMix-VLM is benchmarked against four representative configurations:
 
 ```
 AutoMix-VLM/
-├── src/                       # Core implementation
-│   ├── constants.py           # Unified repository paths and constants
-│   ├── dataloader/            # Dataset loaders, downloaders, and VLMSample formatters
-│   ├── models/                # Model checkpoint loader and input preparers
-│   └── examples/              # Quickstart pipeline script and notebook
-├── model_info/                # Model architecture & linear module inventory
-│   └── module_inventory.json             # 332-layer linear module inventory
-├── quantization_configs/      # Precision configuration JSON blueprints
-│   ├── precision_config_template.json    # Canonical 332-layer contract for ModelQuantizer
-│   ├── smolvlm2_uniform_int4.json        # Uniform INT4 baseline configuration
-│   └── smolvlm2_uniform_int8.json        # Uniform INT8 baseline configuration
-├── sensitivity_data/          # Layer sensitivity catalog contracts
-│   └── sensitivity_data_template.json    # Canonical 332-layer contract for Profiler & Solver
-├── proposal/                  # Two-page project proposal in IEEE format
-├── docs/                      # Course topic specifications and announcements
-├── requirements.txt           # Environment specifications and dependencies
-└── README.md                  # Project overview, data contracts, and specifications
+├── src/                       # Implementation
+│   ├── constants.py           # Paths and constants
+│   ├── quantization/          # Model Compressor and packed weight format
+│   ├── dataloader/            # Dataset loaders
+│   ├── models/                # Model loader
+│   └── examples/              # Quickstart
+├── model_info/                # Layer inventory
+│   └── module_inventory.json  # 332 linear layers
+├── quantization_configs/      # Precision configs
+│   ├── precision_config_template.json  # FP16 baseline and format template
+│   ├── smolvlm2_uniform_int4.json      # Uniform INT4
+│   └── smolvlm2_uniform_int8.json      # Uniform INT8
+├── sensitivity_data/          # Sensitivity Tables
+│   ├── sensitivity_data_template.json  # Empty table
+│   └── sensitivity_lut_*.json          # Filled tables
+├── proposal/                  # Project proposal
+├── docs/                      # Course documents
+├── requirements.txt           # Dependencies
+└── README.md
 ```
 

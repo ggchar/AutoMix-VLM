@@ -40,3 +40,9 @@ POPE_DIR = os.path.join(DATASETS_ROOT, "pope")
 
 # Default random seed for dataset sampling and calibration reproducibility
 SEED = 42
+
+# Floating-point dtype used for model weights, activations, and dequantized blocks
+COMPUTE_DTYPE = "float16"
+
+# Sensitivity LUT error written for candidates that cannot be applied to a layer
+INVALID_CANDIDATE_ERROR = 1000000.0

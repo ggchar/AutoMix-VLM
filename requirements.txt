@@ -3,9 +3,6 @@ torch>=2.4.0
 torchvision>=0.19.0
 accelerate>=1.0.0
 
-# Quantization Backend (PyTorch native lightweight quantization)
-torchao>=0.9.0,<=0.10.0
-
 # Large Multimodal Model Ecosystem
 transformers==4.51.0
 safetensors>=0.4.5
