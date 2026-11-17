@@ -118,7 +118,7 @@ python src/examples/quickstart_quantization.py
 ### 3.1 Sensitivity Profiler
 - **Role:** Measure how much each candidate precision changes each layer, and fill the Sensitivity Table.
 - **Input:** Calibration Data, Original Model, and the empty table `sensitivity_data/sensitivity_data_template.json`.
-- **Output:** Sensitivity Table, written as `sensitivity_data/sensitivity_lut_*.json`.
+- **Output:** Sensitivity Table, written as `sensitivity_data/sensitivity_lut_profiled.json`.
 
 ### 3.2 Precision Allocator
 - **Role:** Under the Memory Budget, choose one precision per layer so the total sensitivity error is minimized.
@@ -310,6 +310,8 @@ AutoMix-VLM is benchmarked against three representative configurations:
 AutoMix-VLM/
 ├── src/                       # Implementation
 │   ├── constants.py           # Paths and constants
+│   ├── profiling/             # Sensitivity Profiler
+│   ├── solver/                # Precision Allocator
 │   ├── quantization/          # Model Compressor and packed weight format
 │   ├── dataloader/            # Dataset loaders
 │   ├── models/                # Model loader
@@ -322,8 +324,9 @@ AutoMix-VLM/
 │   └── smolvlm2_uniform_int8.json      # Uniform INT8
 ├── sensitivity_data/          # Sensitivity Tables
 │   ├── sensitivity_data_template.json  # Empty table
-│   └── sensitivity_lut_*.json          # Filled tables
+│   └── sensitivity_lut_profiled.json   # Profiled sensitivity table
 ├── proposal/                  # Project proposal
+├── report/                    # Final project report
 ├── docs/                      # Course documents
 ├── requirements.txt           # Dependencies
 └── README.md

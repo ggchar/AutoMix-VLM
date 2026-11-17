@@ -1,0 +1,189 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+
+\usepackage{iccv}
+\usepackage{times}
+\usepackage{epsfig}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{microtype}
+\usepackage[pagebackref=true,breaklinks=true,colorlinks,bookmarks=false,citecolor=blue,linkcolor=blue,urlcolor=blue]{hyperref}
+
+\iccvfinalcopy
+\def\iccvPaperID{Topic 6}
+\def\httilde{\mbox{\tt\raisebox{-.5ex}{\symbol{126}}}}
+
+\ificcvfinal\pagestyle{empty}\fi
+
+\begin{document}
+
+%%%%%%%%% TITLE & AUTHORS
+\title{AutoMix-VLM: Automated Component-Wise Mixed Precision for Small Vision-Language Models}
+
+\author{
+Chao Li \qquad Gabriel Alvarez \qquad Dylan Palmer \qquad Brandon Cuevas\\
+\vspace{2pt}\\
+CAP 6411 Computer Vision Systems, Fall 2026 (Topic 6)
+}
+
+\maketitle
+\ificcvfinal\thispagestyle{empty}\fi
+
+%%%%%%%%% ABSTRACT
+\begin{abstract}
+\emph{[Placeholder for Abstract]}
+\end{abstract}
+
+%%%%%%%%% 1. INTRODUCTION
+\section{Introduction}
+\label{sec:intro}
+
+Vision-Language Models (VLMs) are widely used across multimodal reasoning, document understanding, and visual question answering~\cite{smolvlm22025}. In practice, however, most VLM deployments rely on remote cloud servers, which causes three main problems:
+\begin{enumerate}
+    \item \textbf{Privacy:} User images and personal data must be transmitted to a remote server for processing.
+    \item \textbf{Latency:} Network round trips increase response time on every query, which is a problem for latency-sensitive applications such as robot control.
+    \item \textbf{Cost:} Repeated data transfer and cloud GPU inference create ongoing service costs.
+\end{enumerate}
+Running the model directly on an edge device avoids these three issues.
+
+However, placing a multimodal model on an edge device requires substantial memory, and device memory capacity has grown much more slowly than model size~\cite{gholami2024ai}. Figure~\ref{fig:memory_gap} compares the memory of flagship iPhones against the median FP16 footprint of open-weight multimodal models~\cite{epochai2025}. Over the past five years, multimodal models grew by roughly a thousand times, whereas iPhone memory only doubled. To put the model on the device, we need to compress the model so that it fits in that memory.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.98\linewidth]{figures/model_vs_iphone_memory.png}
+    \caption{\textbf{The Edge Memory Gap.}}
+    \label{fig:memory_gap}
+\end{figure}
+
+To compress a pretrained model immediately without retraining, we use post-training quantization (PTQ)~\cite{frantar2022gptq,lin2024awq}. The common approach is \emph{uniform quantization}, which assigns the same number of bits to every layer. Because different layers have different output errors when quantized, we let each layer choose its own bit-width. Inside each layer, we apply \emph{per-group quantization}, which allows each group of weights to have its own scale and its own zero-point for finer quantization granularity. Our objective is to minimize the total reconstruction mean squared error so that downstream accuracy does not drop too much~\cite{nagel2020adaround}, and our system finds the optimal mixed-precision configuration automatically for a given GPU memory budget.
+
+\textbf{Quantization Scope.}
+In this project, we study \texttt{SmolVLM2-2.2B-Instruct}~\cite{smolvlm22025}. Figure~\ref{fig:memory_pie} shows the peak GPU memory breakdown of the original FP16 model during inference. The linear weights take about $86\%$ of the memory, and the activations take about $3\%$. Since the activations take only a small part of the memory and are sensitive to quantization error, we quantize the linear weights only.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.88\linewidth]{figures/smolvlm2_fp16_memory_pie.png}
+    \caption{\textbf{Peak GPU Memory Breakdown of Uncompressed \texttt{SmolVLM2-2.2B-Instruct}.}}
+    \label{fig:memory_pie}
+\end{figure}
+
+%%%%%%%%% 2. RELATED WORK
+\section{Related Work}
+\label{sec:related}
+
+\textbf{Post-Training Quantization for LLMs and VLMs.}
+Post-training quantization converts pretrained floating-point weights into low-bit integer representations without retraining. For large language models, weight-only per-group quantization methods such as GPTQ~\cite{frantar2022gptq} and AWQ~\cite{lin2024awq} reduce quantization error using second-order Hessian compensation or activation-aware channel scaling. Extending post-training quantization to vision-language models, MBQ~\cite{li2025mbq} and VLM-PTQ~\cite{vlmpte2024} account for sensitivity differences between visual and textual tokens during calibration. These methods apply a uniform bit-width and a fixed group size across all layers.
+
+\textbf{Automated Mixed-Precision Allocation.}
+Mixed-precision methods assign different bit-widths to different layers according to their sensitivity under a memory budget. HAWQ-V2~\cite{dong2020hawqv2} estimates layer sensitivity using second-order Hessian traces, whereas AdaRound~\cite{nagel2020adaround} proves that layer output reconstruction mean squared error serves as a tractable second-order proxy for task loss degradation. Given per-layer sensitivity scores, Chen et al.~\cite{chen2021towards} formulate layer-wise bit-width assignment under a resource constraint as a Multiple-Choice Knapsack Problem (MCKP), and MABA~\cite{zhang2026maba} applies constrained mixed-precision bit allocation to vision-language models. Following this direction, AutoMix-VLM measures layer sensitivity via normalized mean squared error (NMSE) on a calibration batch and uses MCKP to jointly select the bit-width and group size for each linear layer.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.92\linewidth]{figures/pipeline_flowchart_classic_named.png}
+    \caption{\textbf{The Four-Stage AutoMix-VLM Pipeline.}}
+    \label{fig:pipeline}
+\end{figure}
+
+%%%%%%%%% 3. METHODOLOGY
+\section{Methodology}
+\label{sec:method}
+
+\subsection{System Pipeline}
+\label{sec:pipeline}
+
+Figure~\ref{fig:pipeline} shows the four stages of the AutoMix-VLM pipeline:
+\begin{enumerate}
+    \item \textbf{Sensitivity Profiler:} Runs the original FP16 model on a small batch of calibration data. For each linear layer, it measures the sensitivity under different bit-widths and group sizes and builds a \emph{Sensitivity Table}.
+    \item \textbf{Precision Allocator:} Takes the Sensitivity Table and a GPU memory budget as inputs to compute the \emph{Optimal Precision Config}.
+    \item \textbf{Model Compressor:} Uses the Optimal Precision Config and the original model to generate the \emph{Quantized Model}.
+    \item \textbf{Inference Engine:} Runs the compressed model directly for vision-language tasks and downstream evaluation.
+\end{enumerate}
+
+\subsection{Layer Sensitivity Profiling}
+\label{sec:profiling}
+
+\emph{[Placeholder for Gabriel Alvarez]}
+
+\subsection{Precision Allocator}
+\label{sec:mckp}
+
+\emph{[Placeholder for Dylan Palmer]}
+
+\subsection{Model Compressor and Runtime Inference}
+\label{sec:compressor}
+
+The Model Compressor converts the original FP16 model into a quantized model according to the Optimal Precision Config.
+
+\textbf{Existing Fused Kernels.}
+High-performance low-bit inference libraries typically rely on custom fused CUDA kernels that dequantize weights inside GPU registers during matrix multiplication. However, existing low-bit fused kernels cannot fully support our mixed-precision configurations:
+\begin{enumerate}
+    \item \textbf{TorchAO:} Supports fixed group sizes only and lacks per-channel INT4 quantization.
+    \item \textbf{GemLite:} Requires input dimensions to be divisible by $32$ and lacks Turing GPU support.
+    \item \textbf{ExLlamaV2:} Supports 4-bit weights only and lacks 8-bit per-group quantization.
+\end{enumerate}
+Therefore, we need a custom implementation to support all configurations.
+
+\textbf{Asymmetric Min-Max Group Quantization.}
+We use asymmetric min-max quantization for both 8-bit and 4-bit layers along the input dimension $d_{\text{in}}$. For a weight matrix $\mathbf{W} \in \mathbb{R}^{d_{\text{out}} \times d_{\text{in}}}$, each output channel is divided into $N_g = d_{\text{in}} / L$ groups of length $L$, where $L = d_{\text{in}}$ for per-channel quantization and $L = G$ for group quantization with group size $G$. Let $\mathbf{w}_{\min}$ and $\mathbf{w}_{\max}$ be the minimum and maximum values in each group, and let $q_{\max} = 2^b - 1$ for bit-width $b \in \{4, 8\}$. We compute the 16-bit scale $\mathbf{s}$, the 8-bit zero-point $\mathbf{z}$, and the quantized weight $\mathbf{q}$ by
+\begin{align}
+    \mathbf{s} &= \frac{\mathbf{w}_{\max} - \mathbf{w}_{\min}}{q_{\max}} \label{eq:scale} \\
+    \mathbf{z} &= \text{clip}\!\left(\left\lfloor -\frac{\mathbf{w}_{\min}}{\mathbf{s}} \right\rceil,\, 0,\, q_{\max}\right) \label{eq:zero} \\
+    \mathbf{q} &= \text{clip}\!\left(\left\lfloor \frac{\mathbf{W}}{\mathbf{s}} \right\rceil + \mathbf{z},\, 0,\, q_{\max}\right) \label{eq:quant}
+\end{align}
+and reconstruct the weights via
+\begin{equation}
+    \hat{\mathbf{W}} = (\mathbf{q} - \mathbf{z}) \cdot \mathbf{s}
+    \label{eq:dequant}
+\end{equation}
+
+\textbf{Bit-Packing and Layer Storage Footprint.}
+For 8-bit layers, each quantized weight takes one byte. For 4-bit layers, we pack two 4-bit weights into a single byte. Each group also stores a 2-byte FP16 scale and a 1-byte zero-point, which adds $3\text{\,bytes}$ per group. The total storage size in bytes for a layer with bit-width $b$ and group size $G$ is
+\begin{equation}
+    \text{Size}(b, G) = \begin{cases}
+        2\, d_{\text{out}} d_{\text{in}}, & b = 16 \\[4pt]
+        d_{\text{out}}\!\left\lceil \dfrac{d_{\text{in}} b}{8} \right\rceil + 3\, d_{\text{out}} N_g, & b \in \{4, 8\}
+    \end{cases}
+    \label{eq:storage}
+\end{equation}
+
+\textbf{Block-Wise Runtime Dequantization.}
+Each quantized linear layer stores only the packed weights, scales, zero-points, and optional bias in GPU memory. During the forward pass, we dequantize one block of output channels at a time into FP16, compute the matrix multiplication for that block, and free the temporary weights right away to avoid memory spikes.
+
+%%%%%%%%% 4. EXPERIMENTS
+\section{Experiments}
+\label{sec:experiments}
+
+\emph{[Placeholder for Brandon Cuevas]}
+
+%%%%%%%%% 5. CONCLUSION
+\section{Conclusion}
+\label{sec:conclusion}
+
+\emph{[Placeholder for Conclusion]}
+
+%%%%%%%%% CONTRIBUTION STATEMENT
+\section*{Contribution Statement}
+
+\textbf{Chao Li:} System pipeline architecture design, cross-module data contracts, model and dataset loaders, and custom low-bit quantization and runtime dequantization.
+
+\textbf{Gabriel Alvarez:} Activation hook instrumentation, layer-wise NMSE sensitivity profiling, and sensitivity table generation.
+
+\textbf{Dylan Palmer:} Multiple-Choice Knapsack Problem mathematical modeling, precision configuration search, and optimization solver implementation.
+
+\textbf{Brandon Cuevas:} Downstream benchmark evaluation on TextVQA and POPE, physical memory and latency profiling, and baseline and ablation analysis.
+
+%%%%%%%%% GENAI DISCLOSURE
+\section*{GenAI Disclosure}
+
+Generative AI assistants were used during this project to assist with code debugging, plotting and utility script generation, LaTeX typesetting, and grammatical polishing of the manuscript. All system architecture decisions, quantization and optimization algorithms, experimental evaluations, and reported hardware measurements were executed and verified by the authors.
+
+%%%%%%%%% REFERENCES
+{\small
+\bibliographystyle{ieee_fullname}
+\bibliography{references}
+}
+
+\end{document}
