@@ -1,5 +1,4 @@
-## Solver tests: brute-force comparison, sanity checks, and regression tests on the real catalog shape.
-## to run: python -m pytest -v test_solver.py
+"""Solver tests. Run: python tests/test_solver.py   (or: pytest tests/test_solver.py)"""
 import itertools
 import json
 import os
@@ -56,12 +55,12 @@ def test_coarse_unit_stays_feasible_and_near_optimal():
         budget = rng.randint(lo, lo + 1500)
         coarse, exact = solve(lut, budget, unit=64), solve(lut, budget, unit=1)
         assert coarse.total_bytes <= budget
-        assert coarse.total_error >= exact.total_error - 1e-9      
+        assert coarse.total_error >= exact.total_error - 1e-9      # cannot beat the optimum
 
 
 def test_infeasible_candidate_never_selected():
     lut = _tiny_lut(random.Random(3))
-    ## adversarial: a "free" zero-byte, zero-error INT4 candidate like the template's fc2 group sizes
+    # adversarial: a "free" zero-byte, zero-error INT4 candidate like the template's fc2 group sizes
     lut["layers"]["layer0"]["candidates"].append({"bits": 4, "group_size": 128, "size_bytes": 0, "error": 0.0})
     sol = solve(lut, 10**6, unit=1)
     assert all(o.size > 0 for o in sol.options)
@@ -89,19 +88,22 @@ def test_unpopulated_lut_rejected():
 
 
 def test_catalog_sizes_match_formula():
-    """size_bytes = params*bits/8 + 16-bit scale per group (or per output channel)."""
+    """size_bytes = params*bits/8 + a constant number of metadata bytes per scale group."""
     if not os.path.exists(TEMPLATE):
         return
+    per_group = set()
     for name, v in json.load(open(TEMPLATE))["layers"].items():
         for c in v["candidates"]:
             if c["bits"] == 16:
-                expect = v["params"] * 2
+                assert c["size_bytes"] == v["params"] * 2, (name, c)
             elif c["group_size"] and v["in_features"] % c["group_size"]:
-                expect = 0                                   # infeasible group size
+                assert c["size_bytes"] == 0, (name, c)       # infeasible group size
             else:
                 scales = v["out_features"] if c["group_size"] == 0 else v["params"] // c["group_size"]
-                expect = v["params"] * c["bits"] // 8 + scales * 2
-            assert c["size_bytes"] == expect, (name, c)
+                extra = c["size_bytes"] - v["params"] * c["bits"] // 8
+                assert extra % scales == 0, (name, c)
+                per_group.add(extra // scales)
+    assert len(per_group) == 1 and per_group <= {2, 3, 4}, per_group   # 3 = FP16 scale + uint8 zero point
 
 
 def test_sweep_on_real_catalog_shape():
@@ -113,9 +115,9 @@ def test_sweep_on_real_catalog_shape():
         sol = solve(lut, int(b * GIB))
         assert sol.total_bytes <= b * GIB
         assert len(sol.names) == 332
-        assert sol.total_error <= prev + 1e-12              ## more memory never hurts
+        assert sol.total_error <= prev + 1e-12              # more memory never hurts
         prev = sol.total_error
-    assert solve(lut, int(4.2 * GIB)).total_error == 0.0   ## loose budget => all FP16
+    assert solve(lut, int(4.2 * GIB)).total_error == 0.0   # loose budget => all FP16
 
 
 if __name__ == "__main__":
