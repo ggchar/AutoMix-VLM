@@ -110,7 +110,90 @@ Figure~\ref{fig:pipeline} shows the four stages of the AutoMix-VLM pipeline:
 \subsection{Precision Allocator}
 \label{sec:mckp}
 
-\emph{[Placeholder for Dylan Palmer]}
+The Precision Allocator turns the Sensitivity Table into one precision choice per layer. It is given a weight-memory budget, and using that, it picks a bit-width and a group size for each of the $M = 332$ linear layers so that the summed sensitivity is as small as possible and the quantized weights fit within the budget.
+
+\textbf{Candidate Set.}
+Each layer $i$ chooses one option $c = (b, G)$ from the candidate set
+\begin{equation}
+    \mathcal{C} = \{(16, 0)\} \,\cup\, \{4, 8\} \times \{0, 128, 64, 32\},
+    \label{eq:candidates}
+\end{equation}
+where $G = 0$ denotes our per-channel quantization. An option is only feasible if $G$ divides $d_{\text{in}}$. The $27$ vision MLP down-projections have $d_{\text{in}} = 4304 = 2^4 \cdot 269$, so they keep only FP16 and per-channel INT8 and INT4. This leaves $305 \times 9 + 27 \times 3 = 2{,}826$ feasible options and about $8.4 \times 10^{303}$ possible configurations, which is far too many to enumerate.
+
+\textbf{Memory Model.}
+We define our budget $\mathcal{B}$ as the total size of the model weights in GiB. The cost of each option $c$ for layer $i$ is the storage size $\text{Size}_i(c)$ from Eq.~\eqref{eq:storage}, which also includes the 3-byte scale and zero-point of each group. The parameters we do not quantize (token embeddings, the vision patch and position embeddings, normalization layers, and biases) add a fixed $F = 0.192$\,GiB. The budget therefore counts all the bytes of weight storage but excludes the activations and KV cache, so the peak GPU memory measured later in Section~\ref{sec:experiments} is higher than $\mathcal{B}$. With all these costs, the cheapest configuration is uniform per-channel INT4 at $1.193$\,GiB, while the most expensive is the FP16 model at $4.185$\,GiB.
+
+\textbf{Problem Formulation.}
+Let $S_i(c)$ be the NMSE of layer $i$ under option $c$ from Section~\ref{sec:profiling}, with $S_i(16, 0) = 0$. When we introduce a binary variable $x_{i,c}$ that is $1$ when layer $i$ uses option $c$, our precision allocation becomes the Multiple-Choice Knapsack Problem (MCKP)~\cite{chen2021towards}
+\begin{equation}
+\begin{aligned}
+    \min_{x} \quad & \sum_{i=1}^{M} \sum_{c \in \mathcal{C}_i} S_i(c)\, x_{i,c} \\
+    \text{s.t.} \quad & F + \sum_{i=1}^{M} \sum_{c \in \mathcal{C}_i} \text{Size}_i(c)\, x_{i,c} \le \mathcal{B}, \\
+    & \sum_{c \in \mathcal{C}_i} x_{i,c} = 1, \quad x_{i,c} \in \{0, 1\},
+\end{aligned}
+\label{eq:mckp}
+\end{equation}
+where $\mathcal{C}_i \subseteq \mathcal{C}$ is the feasible set of layer $i$. There are two constraints: the first is the knapsack capacity, and the second forces each layer to pick exactly one option. Summing per-layer NMSE treats the errors of different layers as independent from each other. Because NMSE is normalized by the output energy of each layer, scores from the $1152$-wide vision layers and the $2048$- and $8192$-wide decoder layers can be added on the same scale.
+
+\textbf{Exact Solver.}
+We solve Eq.~\eqref{eq:mckp} using dynamic programming over memory. First, we take the cheapest option of each layer, $\underline{s}_i = \min_c \text{Size}_i(c)$, and calculate the spare memory $R = \mathcal{B} - F - \sum_i \underline{s}_i$. If $R < 0$, our budget cannot be met. We then split memory into units of $u$ bytes and charge each option its extra cost of $w_i(c) = \lceil (\text{Size}_i(c) - \underline{s}_i) / u \rceil$. If $D_i(r)$ is the smallest total NMSE of the first $i$ layers using at most $r$ units, then
+\begin{equation}
+    D_i(r) = \min_{c \in \mathcal{C}_i,\; w_i(c) \le r} \big[\, D_{i-1}\big(r - w_i(c)\big) + S_i(c) \,\big],
+    \label{eq:dp}
+\end{equation}
+with $D_0(r) = 0$. We read the answer at $D_M(\lfloor R/u \rfloor)$ and backtrack through the stored choices to get each layer's option. Since the all-cheapest configuration costs zero units, a solution always exists when $R \ge 0$. Three things make this work. First, the costs are rounded up, so the size of the result can never go over $\mathcal{B}$, and the solver checks this before writing the configuration. Second, rounding up can leave up to one unit per layer unused, so a greedy pass spends those leftover bytes on the upgrades with the largest NMSE reduction. Finally, we drop any option that is both larger and less accurate than another option of the same layer, since it can never be chosen.
+
+\textbf{Correctness Checks.}
+We tested the solver against exhaustive search on $40$ random instances with $5$ layers and $4$ options each, and with $u = 1$, it matched the brute-force optimum every time. Other tests check that a coarse unit never puts the result over budget, that impossible options are never picked, and that a table with placeholder errors is rejected. To measure the cost of using $16$\,KiB units, we re-solved each budget with $u = 256$ bytes; the total NMSE differs by only $0.08\%$ to $0.65\%$ (Table~\ref{tab:allocator}).
+
+\begin{table}[t]
+    \centering
+    \small
+    \setlength{\tabcolsep}{3.5pt}
+    \begin{tabular}{@{}lccccc@{}}
+        \toprule
+        Config & Used & NMSE & Group & Gap & Time \\
+        \midrule
+        Uniform INT4 & 1.193 & 4.497 & 0 & -- & -- \\
+        1.30 & 1.300 & 1.506 & 255 & 0.21\% & 0.03 \\
+        1.50 & 1.500 & 0.589 & 166 & 0.13\% & 0.06 \\
+        1.75 & 1.750 & 0.291 & 94 & 0.12\% & 0.14 \\
+        2.19 & 2.190 & 0.0111 & 190 & 0.65\% & 0.38 \\
+        Uniform INT8 & 2.191 & 0.0164 & 0 & -- & -- \\
+        3.00 & 3.000 & 0.0013 & 107 & 0.08\% & 0.92 \\
+        \bottomrule
+    \end{tabular}
+    \caption{\textbf{Allocator Results on the Profiled Sensitivity Table.} Rows are labeled by weight budget in GiB. \emph{Used} is the weight memory in GiB, and \emph{NMSE} is the total over all layers. \emph{Group} counts the layers that use group quantization ($G > 0$). \emph{Gap} is the excess total NMSE of the $16$\,KiB solution over a $256$-byte re-solve. \emph{Time} is seconds per solve on a single CPU core.}
+    \label{tab:allocator}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/allocator_frontier.png}
+    \caption{\textbf{Error-Memory Frontier from the Precision Allocator.} Each point on the line is the optimal configuration for one budget, solved every $0.05$\,GiB from $1.20$ to $4.15$\,GiB. Labeled dots mark the five evaluation budgets. The FP16 model ($4.185$\,GiB, zero NMSE) is off the log scale.}
+    \label{fig:frontier}
+\end{figure}
+
+\textbf{Results.}
+We ran the allocator on the profiled Sensitivity Table at the five budgets evaluated in Section~\ref{sec:experiments}. The configurations are summarized in Table~\ref{tab:allocator}, and Figure~\ref{fig:frontier} shows the full error-memory curve. Every configuration fills its budget to within $0.0001$\,GiB without going over, and each solve takes under a second to complete.
+
+At the same memory as uniform per-channel INT8 ($2.191$\,GiB), the allocator lowers the total NMSE from $0.0164$ to $0.0109$, a $33\%$ decrease. This is, in part, due to it giving $186$ of its $328$ INT8 layers a group size.
+
+At $1.30$\,GiB, which is only $0.11$\,GiB above uniform INT4, the total NMSE drops from $4.50$ to $1.51$, a $66.5\%$ reduction. Group quantization matters most at $1.30$\,GiB, with $254$ of the $288$ INT4 layers using a group size, because a small metadata cost buys a large accuracy gain at 4 bits.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/allocator_bits_by_component.png}
+    \caption{\textbf{Allocated Precision by Component.} Parameter-weighted average bit-width of the vision encoder and language decoder linear layers at each budget. Scale and zero-point storage is not included.}
+    \label{fig:bits_by_component}
+\end{figure}
+
+\textbf{Where the Bits Go.}
+Figure~\ref{fig:bits_by_component} shows that the allocator upgrades the vision encoder first. At $1.50$\,GiB, $122$ of the $162$ vision layers are INT8, versus $43$ of the $168$ decoder layers. This is not because the vision layers are more sensitive; rather, per layer, the decoder is actually more sensitive, with a mean per-channel INT4 NMSE of $0.0179$, twice the vision encoder's $0.0090$. Instead, the allocator balances error reduction against cost. Upgrading every vision layer from INT4 to INT8 removes $1.45$ NMSE units, while doing the same for the decoder removes $3.00$ units, for $196$\,MiB and $768$\,MiB respectively. The vision upgrades are about twice as cost-effective, so the optimizer purchases them first.
+
+\textbf{Limitations.}
+Our objective is only a proxy. It estimates each layer's error using clean FP16 inputs and then adds those errors as if they were independent. This means that it cannot capture errors that compound across layers or across generated tokens, effects which are strongest in the autoregressive decoder. The end-to-end results in Section~\ref{sec:experiments} are the real test of whether the allocator's preference for the vision encoder actually pays off. If it does not, the solver itself does not need to change: a sensitivity score that better tracks end-to-end damage can be plugged into the same MCKP.
+
 
 \subsection{Model Compressor and Runtime Inference}
 \label{sec:compressor}
