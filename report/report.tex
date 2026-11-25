@@ -191,9 +191,6 @@ At $1.30$\,GiB, which is only $0.11$\,GiB above uniform INT4, the total NMSE dro
 \textbf{Where the Bits Go.}
 Figure~\ref{fig:bits_by_component} shows that the allocator upgrades the vision encoder first. At $1.50$\,GiB, $122$ of the $162$ vision layers are INT8, versus $43$ of the $168$ decoder layers. This is not because the vision layers are more sensitive; rather, per layer, the decoder is actually more sensitive, with a mean per-channel INT4 NMSE of $0.0179$, twice the vision encoder's $0.0090$. Instead, the allocator balances error reduction against cost. Upgrading every vision layer from INT4 to INT8 removes $1.45$ NMSE units, while doing the same for the decoder removes $3.00$ units, for $196$\,MiB and $768$\,MiB respectively. The vision upgrades are about twice as cost-effective, so the optimizer purchases them first.
 
-\textbf{Limitations.}
-Our objective is only a proxy. It estimates each layer's error using clean FP16 inputs and then adds those errors as if they were independent. This means that it cannot capture errors that compound across layers or across generated tokens, effects which are strongest in the autoregressive decoder. The end-to-end results in Section~\ref{sec:experiments} are the real test of whether the allocator's preference for the vision encoder actually pays off. If it does not, the solver itself does not need to change: a sensitivity score that better tracks end-to-end damage can be plugged into the same MCKP.
-
 
 \subsection{Model Compressor and Runtime Inference}
 \label{sec:compressor}
@@ -241,7 +238,17 @@ Each quantized linear layer stores only the packed weights, scales, zero-points,
 
 \emph{[Placeholder for Brandon Cuevas]}
 
-%%%%%%%%% 5. CONCLUSION
+%%%%%%%%% 5. DISCUSSION AND LIMITATIONS
+\section{Discussion and Limitations}
+\label{sec:limitations}
+
+\textbf{Cross-Layer Error Compounding.}
+Our objective is only a proxy. It estimates each layer's error using clean FP16 inputs and then adds those errors as if they were independent. This means that it cannot capture errors that compound across layers or across generated tokens, effects which are strongest in the autoregressive decoder. The end-to-end results in Section~\ref{sec:experiments} are the real test of whether the allocator's preference for the vision encoder actually pays off. If it does not, the solver itself does not need to change: a sensitivity score that better tracks end-to-end damage can be plugged into the same MCKP.
+
+\textbf{Inference Speed Overhead.}
+Our custom PyTorch implementation supports all bit-widths and group sizes, enabling flexible mixed-precision configurations across all layers. However, unpacking and dequantizing weights into temporary FP16 blocks during each forward pass slows down inference compared to fused CUDA kernels. Writing a custom fused CUDA kernel that supports all of our mixed-precision configurations would remove this speed overhead.
+
+%%%%%%%%% 6. CONCLUSION
 \section{Conclusion}
 \label{sec:conclusion}
 
