@@ -105,7 +105,72 @@ Figure~\ref{fig:pipeline} shows the four stages of the AutoMix-VLM pipeline:
 \subsection{Layer Sensitivity Profiling}
 \label{sec:profiling}
 
-\emph{[Placeholder for Gabriel Alvarez]}
+\textbf{Calibration Data.}
+We profile the $M=332$ quantizable linear layers of
+\texttt{SmolVLM2-2.2B-Instruct}: $162$ vision-encoder layers,
+$168$ language-decoder layers, one multimodal connector, and
+one language-model head. The calibration pool contains shuffled
+TextVQA validation and POPE test examples, with images and questions
+formatted using the shared model processor. Samples are interleaved
+in balanced batches of ten (five from each dataset), with up to
+$200$ examples available for adaptive profiling.
+
+\textbf{Layer-Wise Reconstruction Sensitivity.}
+For each layer $i$ and feasible precision choice $c=(b,G)$ from
+Eq.~\eqref{eq:candidates}, we record the layer input $\mathbf{X}_i(x)$
+and FP16 output $\mathbf{Y}_i(x)$ during an unmodified FP16 forward
+pass on calibration example $x$. We simulate quantization of the
+weight matrix $\mathbf{W}_i$ using the same asymmetric min--max,
+packing, and dequantization functions as the Model Compressor.
+The reconstructed layer output is
+$\widehat{\mathbf{Y}}_i^{c}(x)=
+\mathbf{X}_i(x)(\widehat{\mathbf{W}}_i^{c})^{\top}+\mathbf{b}_i$,
+where the original bias, when present, remains unchanged.
+Sensitivity is the average per-example normalized mean squared
+error (NMSE):
+\begin{equation}
+\begin{aligned}
+S_i(c) &= \frac{1}{N}\sum_{x\in\mathcal{D}_{\mathrm{calib}}}e_i(x,c),\\
+e_i(x,c) &=
+\frac{\|\mathbf{Y}_i(x)-\widehat{\mathbf{Y}}_i^{c}(x)\|_F^2}
+{\|\mathbf{Y}_i(x)\|_F^2+\varepsilon},
+\end{aligned}
+\label{eq:profiling_nmse}
+\end{equation}
+where $N=|\mathcal{D}_{\mathrm{calib}}|$ and
+$\varepsilon=10^{-12}$. A smaller score indicates less local
+activation distortion; the unmodified FP16 option has
+$S_i(16,0)=0$. Since every candidate is evaluated against the
+same pristine FP16 inputs, errors from earlier quantized layers
+do not contaminate the measurements.
+
+\textbf{Streaming Implementation.}
+PyTorch forward hooks instrument all $332$ layers during a single
+FP16 model pass per calibration example. Each hook evaluates its
+supported INT8 and INT4 candidates and accumulates squared
+reconstruction errors. If a layer is invoked multiple times for an
+example, its errors and FP16 output energies are accumulated before
+computing that example's NMSE. To limit GPU memory use, large
+weight matrices are reconstructed in blocks of $256$ output
+channels. The profiler saves an atomic progress checkpoint after
+each example, allowing interrupted runs to resume without repeating
+completed samples.
+
+\textbf{Adaptive Stopping and Output.}
+After each ten-example batch, the profiler compares cumulative
+mean NMSE scores with the preceding batch. It computes the
+macro-average absolute relative change over all $2{,}494$
+feasible low-bit layer--candidate pairs (using a denominator floor
+of $10^{-8}$). Profiling stops when this change is at most $0.20\%$
+for five consecutive batches, or at the $200$-example limit.
+The criterion was met after $100$ examples ($50$ TextVQA and $50$
+POPE), with a final macro-relative change of $0.0892\%$.
+The resulting \texttt{sensitivity\_lut\_profiled.json} contains
+measured sensitivities and storage sizes for all feasible choices;
+$162$ unsupported group-size configurations retain the template's
+$10^6$ penalty and are excluded from allocation. We verified that
+all $332$ layers, $2{,}494$ measured low-bit candidates, and their
+metadata and byte sizes match the original sensitivity-table schema.
 
 \subsection{Precision Allocator}
 \label{sec:mckp}
