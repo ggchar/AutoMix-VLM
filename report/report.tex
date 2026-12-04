@@ -34,7 +34,8 @@ CAP 6411 Computer Vision Systems, Fall 2026 (Topic 6)
 
 %%%%%%%%% ABSTRACT
 \begin{abstract}
-\emph{[Placeholder for Abstract]}
+Running vision-language models (VLMs) on edge devices requires compressing them to fit in limited memory. Uniform post-training quantization gives every layer the same bit-width, even though layers differ widely in how much error quantization introduces. We present AutoMix-VLM, which is a pipeline that automatically assigns each linear layer of a VLM its own bit-width and group size under a given weight-memory budget. AutoMix-VLM measures the normalized output error of every layer under each candidate precision on $100$ calibration examples and then selects the configuration with the smallest total error by solving a multiple-choice knapsack problem exactly with dynamic programming. A custom PyTorch runtime executes any mix of FP16, INT8, and INT4 layers with per-channel or per-group quantization. On \texttt{SmolVLM2-2.2B-Instruct}, the allocator reduces total reconstruction error by $66.5\%$ compared with uniform INT4 while using only $0.11$\,GiB more memory. On a Tesla T4, uniform INT8 reduces weight memory by $47\%$ with no measurable accuracy loss, whereas uniform INT4 saves $72\%$ but loses $16.5$ points on TextVQA and gives $3.6\times$ as many hallucinated objects on POPE. A component ablation shows that the language decoder, not the vision encoder, causes most of this loss and all of the added hallucination, and that the losses of separate components are not additive.
+\emph{[Placeholder: one sentence on AutoMix end-to-end accuracy at $1.30$\,GiB vs.\ uniform INT4 and at $2.19$\,GiB vs.\ uniform INT8.]}
 \end{abstract}
 
 %%%%%%%%% 1. INTRODUCTION
@@ -301,7 +302,204 @@ Each quantized linear layer stores only the packed weights, scales, zero-points,
 \section{Experiments}
 \label{sec:experiments}
 
-\emph{[Placeholder for Brandon Cuevas]}
+\subsection{Experimental Setup}
+\label{sec:exp-setup}
+
+\textbf{Hardware and Software.}
+All accuracy and efficiency results in this section were measured on a single NVIDIA Tesla T4 (Turing, 16\,GB) on Google Colab, with PyTorch 2.14.1 (CUDA 13.0), Transformers 4.51.0, batch size 1, greedy decoding, and FP16 activations.
+The T4 is a Turing GPU, which GemLite does not support (Section~\ref{sec:compressor}), so it also tests our custom runtime on hardware where existing fused kernels are unavailable.
+
+\textbf{Benchmarks.}
+We evaluate on two benchmarks that stress different abilities.
+\emph{TextVQA}~\cite{singh2019textvqa} asks questions that require reading text in the image.
+We use 400 validation questions (a seeded shuffle) with the prompt ``Answer the question using a single word or phrase.'' and at most 16 new tokens.
+Each answer is normalized (lowercase, punctuation and articles removed, number words converted to digits) and scored with the VQA soft accuracy $\min(1, m/3)$, where $m$ is the number of the ten annotators who gave the same answer.
+The official leave-one-annotator-out variant is 0.6--0.8 points lower for every configuration and does not change any ranking.
+SmolVLM2 occasionally appends a ``Rationale:'' line after its answer, even in FP16, so every configuration is scored on the first line of its reply.
+\emph{POPE}~\cite{li2023pope} asks yes/no questions about whether an object is present.
+We use 400 questions from the adversarial split (200 \emph{yes} and 200 \emph{no}), which asks about absent objects that frequently co-occur with the objects in the image.
+The prompt is ``Answer with yes or no.''; no reply was unparseable.
+With \emph{yes} as the positive class, we report accuracy, precision, recall, F1, and the \emph{yes-ratio}, the fraction of \emph{yes} answers (0.50 for an unbiased model).
+
+\textbf{Efficiency Metrics.}
+\emph{Static memory} is the GPU memory allocated after the model is loaded, which is the quantity the budget $\mathcal{B}$ of Section~\ref{sec:mckp} controls.
+\emph{Peak memory} is the maximum allocation while generating 128 tokens for a fixed TextVQA image with the prompt ``Describe this image in detail.''
+\emph{Time to first token} (TTFT) is the median wall time of a one-token generation, which includes image encoding and prefill.
+\emph{Decode throughput} is $(N-1)/(T_N - T_1)$, where $T_N$ is the median time to generate exactly $N=128$ tokens.
+Medians use 10 timed runs (3 for uniform INT4) after 2 warm-up runs, with CUDA synchronization around each run.
+
+\textbf{Protocol.}
+Every configuration answers the same 400 TextVQA and 400 POPE questions, so we compare configurations question by question and report paired bootstrap 95\% confidence intervals (10{,}000 resamples) for accuracy differences.
+The baselines are the FP16 model and the uniform per-channel INT8 and INT4 configurations marked in Figure~\ref{fig:frontier}.
+Quantized checkpoints must also carry the base model's generation configuration; without it, generation does not stop at SmolVLM2's end-of-turn token.
+
+\begin{table}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{3.3pt}
+  \begin{tabular}{@{}lcccccc@{}}
+    \toprule
+    & \multicolumn{2}{c}{Memory (GiB)} & TextVQA & \multicolumn{3}{c}{POPE adversarial} \\
+    \cmidrule(lr){2-3} \cmidrule(l){5-7}
+    Config & Static & Peak & Acc. & Acc. & F1 & Yes \\
+    \midrule
+    FP16          & 4.195 & 4.53 & 74.75 & 85.50 & 85.4 & 0.495 \\
+    Uniform INT8  & 2.205 & 2.50 & 74.58 & 85.50 & 85.4 & 0.495 \\
+    Uniform INT4  & 1.193 & 1.57 & 58.25 & 72.00 & 77.2 & 0.730 \\
+    \midrule
+    Vision INT4   & 3.612 & --   & 73.83 & 85.75 & 85.6 & 0.492 \\
+    Language INT4 & 1.948 & --   & 65.33 & 71.25 & 76.9 & 0.743 \\
+    \bottomrule
+  \end{tabular}
+  \caption{\textbf{Accuracy and Memory on a Tesla T4.}
+  Accuracies are percentages on the same 400 questions per benchmark.
+  \emph{Yes} is the POPE yes-ratio (0.50 is unbiased).
+  The bottom rows quantize only the vision encoder or only the language decoder to per-channel INT4 and keep all other layers in FP16 (Section~\ref{sec:exp-component}); peak memory was not profiled for them.}
+  \label{tab:baselines}
+\end{table}
+
+\subsection{Uniform Baselines}
+\label{sec:exp-baselines}
+
+\textbf{Memory.}
+Table~\ref{tab:baselines} shows that the measured static memory matches the memory model of Section~\ref{sec:mckp} to within 0.014\,GiB (4.195 vs.\ 4.185, 2.205 vs.\ 2.191, and 1.193 vs.\ 1.193\,GiB), which validates the storage sizes of Eq.~\eqref{eq:storage} that the allocator relies on.
+Peak memory is 0.30--0.38\,GiB higher than static memory because it also includes the KV cache, activations, and temporary dequantized weight blocks.
+This overhead must be left free on the device beyond the weight budget $\mathcal{B}$.
+
+\textbf{Accuracy.}
+Uniform INT8 reduces static memory by 47\% and peak memory by 45\% at no measurable accuracy cost.
+Its TextVQA accuracy changes by $-0.17$ points ($[-1.33, +1.00]$), 389 of its 400 answers are identical to FP16 after normalization, and all 400 of its POPE answers are identical.
+Uniform INT4 reduces static memory by 72\%, but loses 16.5 points on TextVQA ($[-21.0, -12.2]$) and 13.5 points on POPE ($[-18.3, -9.0]$).
+On TextVQA, INT4 scores zero on 67 questions that FP16 answers with full credit, and the reverse happens on only 15.
+Its failures include misread characters (``BOLIDEN'' read as ``BOLID'') and invented text (the words ``Go west'' on a book cover read as ``1000000000'').
+
+\begin{table}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    & \multicolumn{2}{c}{Tesla T4} & \multicolumn{2}{c}{RTX 2000 Ada} \\
+    \cmidrule(lr){2-3} \cmidrule(l){4-5}
+    Config & TTFT & tok/s & TTFT & tok/s \\
+    \midrule
+    FP16         &  880 & 39.4 & 549 & 40.2 \\
+    Uniform INT8 & 1166 & 2.70 (14.6$\times$) & 755 & 10.4 (3.9$\times$) \\
+    Uniform INT4 & 1194 & 5.03 (7.8$\times$)  & 773 & 8.72 (4.6$\times$) \\
+    \bottomrule
+  \end{tabular}
+  \caption{\textbf{Latency on Two GPUs.}
+  TTFT is the time to first token in ms and tok/s the decode throughput; parentheses give the slowdown relative to FP16 on the same GPU.
+  FP16 uses PyTorch's standard kernels, and the quantized models use our block-wise dequantization runtime (Section~\ref{sec:compressor}).
+  The RTX 2000 Ada numbers are from our earlier measurements with a separate timing script, so only the ratios within each GPU should be compared.}
+  \label{tab:latency}
+\end{table}
+
+\textbf{Latency.}
+Table~\ref{tab:latency} shows the speed cost of our runtime.
+Time to first token increases by only 1.3--1.4$\times$ on both GPUs, because prefill amortizes each weight dequantization over many tokens.
+Decoding, which dequantizes every weight once per generated token, slows down by 3.9--4.6$\times$ on the RTX 2000 Ada and by 7.8--14.6$\times$ on the T4.
+On the T4, INT4 even decodes faster than INT8 (5.03 vs.\ 2.70\,tok/s), the opposite of the Ada ordering.
+We did not profile individual kernels, but the result shows that the speed cost of runtime dequantization depends strongly on the GPU, which strengthens the case for a fused kernel (Section~\ref{sec:limitations}).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_pope_errors.pdf}
+  \caption{\textbf{POPE Errors by Type.}
+  False yes means the model claims an absent object is present.
+  INT4 errors are almost all false yes answers, and quantizing only the language decoder reproduces them; quantizing only the vision encoder does not.}
+  \label{fig:pope-errors}
+\end{figure}
+
+\subsection{INT4 Increases Object Hallucination}
+\label{sec:exp-hallucination}
+
+The POPE accuracy loss of uniform INT4 is not random noise.
+Figure~\ref{fig:pope-errors} shows that INT4 answers \emph{yes} to absent objects 102 times, 3.6$\times$ as often as FP16 (28), while it misses only 10 present objects, compared with 30 for FP16.
+Precision drops from 0.859 to 0.651, recall rises from 0.850 to 0.950, and the yes-ratio rises from 0.495 to 0.730.
+The objects that INT4 most often newly hallucinates are the co-occurring objects that the adversarial split is designed to probe: chair, bottle, and dining table (9 times each), handbag (6), and cup (5).
+Aggressive quantization therefore biases the model toward claiming plausible objects, a failure that accuracy alone hides and that matters for any deployment that acts on the model's answers.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_accuracy_memory.pdf}
+  \caption{\textbf{Accuracy vs.\ Static Weight Memory.}
+  The vision encoder can be quantized to INT4 at almost no accuracy cost, while quantizing the language decoder causes most of the loss of uniform INT4.}
+  \label{fig:accuracy-memory}
+\end{figure}
+
+\subsection{Component Ablation}
+\label{sec:exp-component}
+
+The allocator upgrades the vision encoder first (Figure~\ref{fig:bits_by_component}), so we measured how much end-to-end accuracy each component actually costs when quantized.
+We quantized either the 162 vision-encoder layers or the 168 language-decoder layers to per-channel INT4 and kept every other layer, including the connector and the language-model head, in FP16 (Table~\ref{tab:baselines} and Figure~\ref{fig:accuracy-memory}).
+
+\textbf{The Decoder Causes Most of the Loss.}
+Quantizing the vision encoder saves 0.583\,GiB at no measurable cost: TextVQA changes by $-0.92$ points ($[-3.67, +1.83]$), POPE by $+0.25$ points ($[-1.75, +2.25]$), and the yes-ratio stays at 0.492.
+Quantizing the language decoder saves 2.247\,GiB but loses 9.42 points on TextVQA ($[-13.25, -5.75]$) and 14.25 points on POPE ($[-19.00, -9.75]$).
+Its yes-ratio of 0.743 matches uniform INT4 (0.730), so the hallucination in Section~\ref{sec:exp-hallucination} comes from the decoder, not from degraded visual features.
+
+\textbf{Comparison with the NMSE Proxy.}
+This ranking agrees with the profiled Sensitivity Table, in which the mean per-channel INT4 NMSE of a decoder layer is twice that of a vision layer (Section~\ref{sec:mckp}).
+However, the end-to-end gap is much larger than the NMSE gap.
+Summed over layers, the decoder's INT4 NMSE is about twice the vision encoder's, whereas its TextVQA loss is about ten times larger (9.42 vs.\ 0.92 points), and the vision encoder causes no measurable POPE loss.
+Because uniform INT8 is indistinguishable from FP16, these losses approximate the cost of moving each component from INT8 to INT4, which is the trade-off the allocator prices.
+Per GiB saved, quantizing the decoder costs 4.2 TextVQA points and quantizing the vision encoder costs 1.6.
+By NMSE, upgrading the vision encoder looked about twice as cost-effective as upgrading the decoder (Section~\ref{sec:mckp}); end to end, decoder precision buys about 2.7$\times$ as much TextVQA accuracy per GiB.
+This suggests that the vision-first allocation at low budgets may not be the accuracy-optimal choice, which Section~\ref{sec:exp-automix} tests directly.
+
+\textbf{The Losses Are Not Additive.}
+The two component losses sum to 10.3 TextVQA points, but uniform INT4 loses 16.5.
+The remaining 6.2 points come from quantizing the connector and language-model head, from interaction between the quantized components, or from both; this experiment cannot separate them.
+Either way, the end-to-end damage is not the sum of independent per-component damages, which is the assumption behind the summed objective of Eq.~\eqref{eq:mckp}.
+Because of this interaction, the per-GiB costs above, measured from FP16, may differ near the lowest budgets, so we treat them as suggestive rather than conclusive.
+
+\begin{table}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{3.5pt}
+  \begin{tabular}{@{}lccccc@{}}
+    \toprule
+    & \multicolumn{2}{c}{Memory (GiB)} & TextVQA & \multicolumn{2}{c}{POPE adversarial} \\
+    \cmidrule(lr){2-3} \cmidrule(l){5-6}
+    Config & Static & Peak & Acc. & Acc. & Yes \\
+    \midrule
+    Uniform INT4   & 1.193 & 1.57 & 58.25 & 72.00 & 0.730 \\
+    AutoMix 1.30   & TBD & TBD & TBD & TBD & TBD \\
+    AutoMix 1.50   & TBD & TBD & TBD & TBD & TBD \\
+    AutoMix 1.75   & TBD & TBD & TBD & TBD & TBD \\
+    Uniform INT8   & 2.205 & 2.50 & 74.58 & 85.50 & 0.495 \\
+    AutoMix 2.19   & TBD & TBD & TBD & TBD & TBD \\
+    AutoMix 3.00   & TBD & TBD & TBD & TBD & TBD \\
+    FP16           & 4.195 & 4.53 & 74.75 & 85.50 & 0.495 \\
+    \bottomrule
+  \end{tabular}
+  \caption{\textbf{AutoMix-VLM at the Evaluation Budgets.}
+  Rows are ordered by memory, and AutoMix rows are labeled by weight budget in GiB (Table~\ref{tab:allocator}).
+  Measured on the Tesla T4 with the protocol of Section~\ref{sec:exp-setup}, on the same questions as Table~\ref{tab:baselines}.}
+  \label{tab:automix}
+\end{table}
+
+\subsection{AutoMix-VLM at the Evaluation Budgets}
+\label{sec:exp-automix}
+
+Table~\ref{tab:automix} evaluates the configurations that the allocator produced at the five budgets of Table~\ref{tab:allocator}, alongside the uniform baselines at nearly the same memory.
+The two direct comparisons are AutoMix at 1.30\,GiB against uniform INT4 (1.193\,GiB) and AutoMix at 2.19\,GiB against uniform INT8 (2.205\,GiB).
+The uniform and component configurations do not use the Sensitivity Table, so the calibration data cannot affect them.
+For the AutoMix configurations, [TBD] of the 800 evaluation questions also appear among the 100 calibration examples of Section~\ref{sec:profiling}, and excluding them changes the results by [TBD].
+
+[Placeholder: AutoMix results analysis.]
+% TODO (fill in once Table 4 is measured). Report, with paired bootstrap CIs:
+%  (1) AutoMix 1.30 vs. uniform INT4: does the 66.5% NMSE reduction (Table 1)
+%      turn into TextVQA/POPE gains, and does the yes-ratio come back toward 0.50?
+%  (2) AutoMix 2.19 vs. uniform INT8: INT8 already matches FP16, so expect no gain.
+%  (3) Whether accuracy at 1.30-1.75 GiB tracks the vision-first allocation
+%      (Sec. 4.4 suggests that decoder precision matters more).
+% Command per budget (from the repo root, on a T4):
+%   python -m src.evaluation.run_eval --model_dir checkpoints/<automix_budget> \
+%     --tag automix_<budget> --probe_runs 3
+% Overlap: compare the question_ids in results/*_textvqa.jsonl and *_pope.jsonl
+% with the 100 calibration example IDs used by the profiler.
 
 %%%%%%%%% 5. DISCUSSION AND LIMITATIONS
 \section{Discussion and Limitations}
@@ -316,6 +514,10 @@ Our custom PyTorch implementation supports all bit-widths and group sizes, enabl
 %%%%%%%%% 6. CONCLUSION
 \section{Conclusion}
 \label{sec:conclusion}
+
+We presented AutoMix-VLM, a pipeline that profiles the quantization sensitivity of every linear layer, assigns each layer a bit-width and group size under a weight-memory budget by solving a multiple-choice knapsack problem exactly, and runs any resulting mix of FP16, INT8, and INT4 layers with a custom PyTorch runtime. On \texttt{SmolVLM2-2.2B-Instruct}, the allocator reduces total reconstruction error by $66.5\%$ at only $0.11$\,GiB above uniform INT4. Our measurements show that uniform INT8 costs no measurable accuracy, while uniform INT4 loses $16.5$ points on TextVQA and makes the model claim absent objects far more often, and that the language decoder, not the vision encoder, causes most of this damage.
+\emph{[Placeholder: one or two sentences on whether AutoMix beats uniform INT4 at $1.30$\,GiB and matches uniform INT8 at $2.19$\,GiB end to end.]}
+Two directions follow from these results. First, a sensitivity score that tracks end-to-end damage better than summed per-layer NMSE, especially for the decoder, can be plugged into the same solver without changing it. Second, a fused kernel that supports all of our mixed-precision formats would remove the $3.9$--$14.6\times$ decoding overhead of runtime dequantization.
 
 \emph{[Placeholder for Conclusion]}
 
