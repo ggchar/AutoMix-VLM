@@ -1,0 +1,51 @@
+{
+  "tag": "uniform_int4",
+  "model_dir": "checkpoints/SmolVLM2-Uniform-INT4",
+  "quantized": true,
+  "gpu": "Tesla T4",
+  "torch": "2.14.1+cu130",
+  "transformers": "4.51.0",
+  "python": "3.13.16",
+  "timestamp": "2026-11-08T20:36:51",
+  "settings": {
+    "tasks": [
+      "textvqa",
+      "pope",
+      "memory"
+    ],
+    "num_samples": 400,
+    "pope_split": "adversarial",
+    "seed": 0,
+    "exclude_ids": null,
+    "probe_tokens": 128,
+    "probe_runs": 3,
+    "out_dir": "results",
+    "cache_dir": null
+  },
+  "static_vram_gib": 1.193,
+  "host_ram_rss_gib": 3.165,
+  "host_ram_peak_gib": 3.284,
+  "textvqa": {
+    "accuracy": 0.5825,
+    "accuracy_official": 0.57625,
+    "n": 400,
+    "note": "scored on first line of each answer (same rule for every config)"
+  },
+  "pope": {
+    "accuracy": 0.72,
+    "precision": 0.6506849315068494,
+    "recall": 0.95,
+    "f1": 0.7723577235772358,
+    "yes_ratio": 0.73,
+    "n": 400,
+    "unparsed": 0,
+    "split": "adversarial"
+  },
+  "memory": {
+    "peak_vram_gib": 1.57,
+    "ttft_ms": 1193.9,
+    "decode_tok_s": 5.03,
+    "n_tokens": 128,
+    "runs": 3
+  }
+}
