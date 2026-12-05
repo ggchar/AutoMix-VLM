@@ -7,7 +7,7 @@ Finished budgets are skipped, so the script can be rerun after a Colab disconnec
     # see which config file belongs to which budget (no GPU needed)
     python -m src.evaluation.run_automix --list
 
-    # run only your share (split budgets across teammates)
+    # run only your share (split budgets across teammates); includes Peak VRAM
     python -m src.evaluation.run_automix --budgets 1.30 1.50
 
     # config files with unusual names: map them explicitly
@@ -32,13 +32,20 @@ CONFIG_DIR = "quantization_configs"
 SKIP = re.compile(r"template|uniform|vision_int4|text_int4", re.I)
 
 
-def budget_patterns(b):
-    """Ways a budget can appear in a file name: 1.30, 1.3, 1p30, 1_30, 130."""
-    whole, frac = b.split(".")
-    short = frac.rstrip("0") or "0"
-    alts = {f"{whole}\\.{frac}", f"{whole}\\.{short}", f"{whole}p{frac}", f"{whole}p{short}",
-            f"{whole}_{frac}", f"{whole}_{short}", f"{whole}{frac}"}
-    return [re.compile(rf"(?<![\d.]){a}(?![\d])") for a in alts]
+def budgets_in_name(name):
+    """Every budget a file name mentions: 1.30, 1.3, 1p30, 1_30, 130, 3gib, 3GiB, 3.0 ..."""
+    stem = os.path.splitext(name)[0].lower()
+    found = set()
+    for m in re.finditer(r"(?<![\d.])(\d+)(?:[._p](\d+))?(?=gib|gb|g\b|[^\d]|$)", stem):
+        whole, frac = m.group(1), m.group(2)
+        vals = [float(f"{whole}.{frac}")] if frac else [float(whole)]
+        if not frac and len(whole) == 3:        # "130" -> 1.30
+            vals.append(int(whole) / 100)
+        for v in vals:
+            for b in BUDGETS:
+                if abs(v - float(b)) < 0.005:
+                    found.add(b)
+    return found
 
 
 def discover(search_dirs):
@@ -49,7 +56,7 @@ def discover(search_dirs):
     files = [f for f in files if not SKIP.search(os.path.basename(f))]
     found = {}
     for b in BUDGETS:
-        hits = [f for f in files if any(p.search(os.path.basename(f)) for p in budget_patterns(b))]
+        hits = [f for f in files if b in budgets_in_name(os.path.basename(f))]
         if len(hits) == 1:
             found[b] = hits[0]
         elif len(hits) > 1:
@@ -71,8 +78,8 @@ def main():
     ap.add_argument("--search", nargs="+", default=[CONFIG_DIR, "src/solver", "configs", "outputs"],
                     help="folders searched for allocator config files")
     ap.add_argument("--list", action="store_true", help="show the budget -> config mapping and exit")
-    ap.add_argument("--with_memory", action="store_true",
-                    help="also run the peak-memory/latency probe (slow; only comparable on the same GPU)")
+    ap.add_argument("--no_memory", action="store_true",
+                    help="skip the peak-memory/latency probe (Table 4's Peak column will show --)")
     ap.add_argument("--keep_checkpoints", action="store_true", help="don't delete compressed models afterwards")
     ap.add_argument("--out_dir", default="results")
     ap.add_argument("--dry_run", action="store_true")
@@ -117,7 +124,7 @@ def main():
         if not os.path.isdir(ckpt):
             run([sys.executable, "src/quantization/model_compressor.py", "--config_path", name, "--output_dir", ckpt],
                 args.dry_run)
-        tasks = ["textvqa", "pope"] + (["memory"] if args.with_memory else [])
+        tasks = ["textvqa", "pope"] + ([] if args.no_memory else ["memory"])
         run([sys.executable, "-m", "src.evaluation.run_eval", "--model_dir", ckpt, "--tag", tag,
              "--tasks", *tasks, "--probe_runs", "3", "--out_dir", args.out_dir], args.dry_run)
         if not args.dry_run:
