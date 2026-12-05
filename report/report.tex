@@ -371,7 +371,7 @@ Uniform INT8 reduces static memory by 47\% and peak memory by 45\% at no measura
 Its TextVQA accuracy changes by $-0.17$ points ($[-1.33, +1.00]$), 389 of its 400 answers are identical to FP16 after normalization, and all 400 of its POPE answers are identical.
 Uniform INT4 reduces static memory by 72\%, but loses 16.5 points on TextVQA ($[-21.0, -12.2]$) and 13.5 points on POPE ($[-18.3, -9.0]$).
 On TextVQA, INT4 scores zero on 67 questions that FP16 answers with full credit, and the reverse happens on only 15.
-Its failures include misread characters (``BOLIDEN'' read as ``BOLID'') and invented text (the words ``Go west'' on a book cover read as ``1000000000'').
+Its failures include misread characters (``BOLIDEN'' read as ``BOLID'') and invented strings of digits in place of text that FP16 reads correctly.
 
 \begin{table}[t]
   \centering
@@ -476,7 +476,7 @@ Because of this interaction, the per-GiB costs above, measured from FP16, may di
   \end{tabular}
   \caption{\textbf{AutoMix-VLM at the Evaluation Budgets.}
   Rows are ordered by memory, and AutoMix rows are labeled by weight budget in GiB (Table~\ref{tab:allocator}).
-  Measured on the Tesla T4 with the protocol of Section~\ref{sec:exp-setup}, on the same questions as Table~\ref{tab:baselines}.\\[4pt]
+  Measured on the Tesla T4 with the protocol of Section~\ref{sec:exp-setup}, on the same questions as Table~\ref{tab:baselines}.}
   \label{tab:automix}
 \end{table}
 
