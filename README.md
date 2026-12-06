@@ -1,6 +1,7 @@
-# AutoMix-VLM: Automated Component-Wise Mixed Precision for Vision-Language Models
+# AutoMix-VLM: Automated Component-Wise Mixed Precision for Small Vision-Language Models
 
-> **CAP 6411 Computer Vision Systems, Fall 2026 Project**  
+> **CAP 6411 Computer Vision Systems, Fall 2026 — Group 6 (Topic 6)**  
+> **Team Members:** Chao Li, Gabriel Alvarez, Dylan Palmer, Brandon Cuevas  
 > **Target Model:** `HuggingFaceTB/SmolVLM2-2.2B-Instruct`
 
 ---
