@@ -1,0 +1,50 @@
+{
+  "tag": "automix_1.30",
+  "model_dir": "checkpoints/automix_1.30",
+  "quantized": true,
+  "gpu": "Tesla T4",
+  "torch": "2.14.1+cu130",
+  "transformers": "4.51.0",
+  "python": "3.13.16",
+  "timestamp": "2026-12-05T21:28:54",
+  "settings": {
+    "tasks": [
+      "textvqa",
+      "pope",
+      "memory"
+    ],
+    "num_samples": 400,
+    "pope_split": "adversarial",
+    "seed": 0,
+    "exclude_ids": null,
+    "probe_tokens": 128,
+    "probe_runs": 3,
+    "out_dir": "results",
+    "cache_dir": null
+  },
+  "static_vram_gib": 1.307,
+  "host_ram_rss_gib": 5.419,
+  "host_ram_peak_gib": 6.584,
+  "textvqa": {
+    "accuracy": 0.7,
+    "accuracy_official": 0.69125,
+    "n": 400
+  },
+  "pope": {
+    "accuracy": 0.84,
+    "precision": 0.8655913978494624,
+    "recall": 0.805,
+    "f1": 0.8341968911917099,
+    "yes_ratio": 0.465,
+    "n": 400,
+    "unparsed": 0,
+    "split": "adversarial"
+  },
+  "memory": {
+    "peak_vram_gib": 1.684,
+    "ttft_ms": 1197.3,
+    "decode_tok_s": 5.02,
+    "n_tokens": 128,
+    "runs": 3
+  }
+}
