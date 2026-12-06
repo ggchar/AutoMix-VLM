@@ -83,71 +83,16 @@ cd AutoMix-VLM
 pip install -r requirements.txt
 ```
 
-### 2. Run End-to-End Pipeline
-Execute the minimal end-to-end multimodal inference pipeline:
+### 2. Reproduce Paper Results (Local or Google Colab)
+
+**A. Verify unit tests & precomputed Tesla T4 tables (CPU only, ~5 seconds):**
 ```bash
-python src/examples/quickstart_pipeline.py
-```
-Alternatively, open and run `src/examples/quickstart_pipeline.ipynb` directly in Jupyter or Google Colab.
-
-### 3. Quantize a Model
-`src/quantization` reads a precision config and the original checkpoint, then writes a quantized checkpoint. A CUDA GPU is required. `--config_path` is a file path, or a filename under `quantization_configs/`.
-
-```bash
-python src/quantization/model_compressor.py \
-  --config_path smolvlm2_uniform_int4.json \
-  --source_model_dir checkpoints/SmolVLM2-2.2B-Instruct \
-  --output_dir checkpoints/SmolVLM2-Uniform-INT4
-```
-
-| Argument | Required | Default |
-|---|---|---|
-| `--config_path` | yes | — |
-| `--source_model_dir` | no | `checkpoints/SmolVLM2-2.2B-Instruct` |
-| `--output_dir` | no | `checkpoints/<precision_tag>_<timestamp>/` |
-
-Or run the end-to-end quantization and inference example script:
-
-```bash
-python src/examples/quickstart_quantization.py
-```
-
-### 4. Solve Optimal Budgets & Reproduce Evaluation Results
-
-Solve the Multiple-Choice Knapsack Problem (Stage 2) on CPU using the profiled sensitivity table:
-
-```bash
-python src/solver/run_solver.py solve \
-  --lut sensitivity_data/sensitivity_lut_profiled.json \
-  --budgets 1.3 1.5 1.75 2.19 3.0
-```
-
-Inspect all precomputed Tesla T4 results in `results/` and regenerate the report summary tables and paired bootstrap 95% confidence intervals (no GPU required):
-
-```bash
+python -m pytest tests/test_eval_metrics.py tests/test_solver.py
 python -m src.evaluation.summarize
 python -m src.evaluation.automix_table
-python -m pytest tests/test_eval_metrics.py tests/test_solver.py
 ```
 
-Re-run full GPU evaluation on TextVQA (400), POPE adversarial (400), and the memory/latency probe (CUDA GPU required):
-
-```bash
-# Evaluate a single checkpoint (e.g., FP16 baseline)
-python -m src.evaluation.run_eval --model_dir checkpoints/SmolVLM2-2.2B-Instruct --tag fp16
-
-# Generate component ablation configs (vision-only and language-only INT4)
-python -m src.evaluation.make_component_configs
-
-# Compress and evaluate all five AutoMix-VLM budgets
-python -m src.evaluation.run_automix --list
-python -m src.evaluation.run_automix --budgets 1.30 1.50 1.75 2.19 3.00
-```
-
-### 5. One-Command & Modular CLI Reproduction (Local or Google Colab)
-
-To reproduce all paper experiments (FP16, Uniform INT8/INT4, Vision/Language INT4 ablations, and all 5 AutoMix budgets) with a single parameter `--num_samples` (outputs written to `outputs/reproduce_n<N>/` without overwriting `results/`):
-
+**B. One-command GPU reproduction across all 10 paper configurations** (FP16, Uniform INT8/INT4, Vision/Language INT4 ablations, and all 5 AutoMix budgets; outputs saved to `outputs/reproduce_n<N>/` without overwriting `results/`):
 ```bash
 # Fast end-to-end smoke test (5 questions per benchmark)
 python scripts/reproduce_all.py --num_samples 5
@@ -156,8 +101,11 @@ python scripts/reproduce_all.py --num_samples 5
 python scripts/reproduce_all.py --num_samples 400
 ```
 
-Or run each of the four pipeline stages independently:
+**C. Zero-setup Google Colab reproduction (Tesla T4, no Google Drive required):**
+- Open directly in Colab: [Open `notebooks/reproduce_in_colab.ipynb` in Google Colab](https://colab.research.google.com/github/ggchar/AutoMix-VLM/blob/main/notebooks/reproduce_in_colab.ipynb)
+- Or upload [`notebooks/reproduce_in_colab.ipynb`](notebooks/reproduce_in_colab.ipynb) directly to Colab and select `Runtime -> Change runtime type -> T4 GPU`.
 
+**D. Run each of the four pipeline stages independently:**
 ```bash
 # Stage 1: Sensitivity profiling (CUDA GPU; optional since sensitivity_lut_profiled.json is included)
 python scripts/run_profile.py --max_samples 200 --output outputs/profile/sensitivity_lut_profiled.json
@@ -172,7 +120,34 @@ python scripts/run_compress.py --config outputs/configs/smolvlm2_automix_1.5gib.
 python scripts/run_infer.py --model_dir checkpoints/automix_1.50
 ```
 
-For zero-setup cloud reproduction on a Tesla T4 GPU (no Google Drive required), open [`notebooks/reproduce_in_colab.ipynb`](notebooks/reproduce_in_colab.ipynb) in Google Colab.
+### 3. Lower-Level Module Commands & Examples
+
+Minimal inference and quantization example scripts:
+```bash
+python src/examples/quickstart_pipeline.py
+python src/examples/quickstart_quantization.py
+```
+(Or open `src/examples/quickstart_pipeline.ipynb` in Jupyter / Google Colab.)
+
+Direct module CLI invocations:
+```bash
+# Stage 2 solver sweep directly via src/solver
+python src/solver/run_solver.py solve \
+  --lut sensitivity_data/sensitivity_lut_profiled.json \
+  --budgets 1.3 1.5 1.75 2.19 3.0
+
+# Stage 3 model compressor directly via src/quantization
+python src/quantization/model_compressor.py \
+  --config_path smolvlm2_uniform_int4.json \
+  --source_model_dir checkpoints/SmolVLM2-2.2B-Instruct \
+  --output_dir checkpoints/SmolVLM2-Uniform-INT4
+
+# Stage 4 single-checkpoint evaluation, ablation configs, and AutoMix sweep
+python -m src.evaluation.run_eval --model_dir checkpoints/SmolVLM2-2.2B-Instruct --tag fp16
+python -m src.evaluation.make_component_configs
+python -m src.evaluation.run_automix --list
+python -m src.evaluation.run_automix --budgets 1.30 1.50 1.75 2.19 3.00
+```
 
 ---
 
@@ -313,12 +288,13 @@ Given a target weight memory budget $\mathcal{B}_{\text{target}}$ in bytes, prec
 $$
 \begin{aligned}
 \min_{\{b_i, G_i\}_{i=1}^M} \quad & \sum_{i=1}^{M} S_i(b_i, G_i) \\
-\text{subject to} \quad & \sum_{i=1}^{M} \text{Size}_i(b_i, G_i) \le \mathcal{B}_{\text{target}}, \quad (b_i, G_i) \in \mathcal{C}
+\text{subject to} \quad & F + \sum_{i=1}^{M} \text{Size}_i(b_i, G_i) \le \mathcal{B}_{\text{target}}, \quad (b_i, G_i) \in \mathcal{C}
 \end{aligned}
 $$
 
 **Notation & Definitions:**
 - $M$: Total number of quantizable candidate modules ($M=332$).
+- $F$: Fixed FP16 storage for non-quantized parameters (embeddings, norms, biases; $102{,}942{,}576$ parameters, $0.192\text{ GiB}$).
 - $\mathcal{C}$: Candidate precision set containing $9$ configurations: $\text{FP16}$, $\text{INT8 } (G \in \{0, 128, 64, 32\})$, and $\text{INT4 } (G \in \{0, 128, 64, 32\})$.
 - $(b_i, G_i)$: Precision decision pair selected for module $i$, where each module must select exactly one option ($\sum_{c \in \mathcal{C}} x_{i,c} = 1$).
 - $\mathcal{B}_{\text{target}}$: User-specified static weight-memory budget (excluding activations and KV cache; peak GPU memory during inference is higher than $\mathcal{B}_{\text{target}}$).
@@ -335,8 +311,8 @@ Multimodal quantization affects perceptual visual grounding and text generation 
 
 | Benchmark | Target Capability | Evaluation Metrics |
 |---|---|---|
-| **TextVQA** | Fine-grained OCR, document reading, and visual question answering | VQA Soft Accuracy (%) |
-| **POPE** | Object existence probing and hallucination resistance across random, popular, and adversarial splits | Accuracy (%), Precision, Recall, F1, Yes-Ratio |
+| **TextVQA** | Fine-grained OCR, document reading, and visual question answering (validation split, 400 questions) | VQA Soft Accuracy (%) |
+| **POPE** | Object existence probing and hallucination resistance (adversarial split, 400 questions) | Accuracy (%), Precision, Recall, F1, Yes-Ratio |
 
 ### 6.2 Physical Hardware Efficiency Metrics
 All efficiency metrics are profiled on physical hardware (NVIDIA CUDA GPU, ≥12GB VRAM) under single-sample execution (batch size = 1):
@@ -394,9 +370,7 @@ AutoMix-VLM/
 │   └── sensitivity_lut_profiled.json   # Profiled sensitivity table
 ├── results/                   # Raw Tesla T4 evaluation JSONs and per-sample JSONL logs
 ├── tests/                     # Unit tests (solver and evaluation metrics)
-├── proposal/                  # Project proposal
-├── report/                    # Final project report (LaTeX source, figures, PDF)
-├── docs/                      # Course documents
+├── report/                    # Final report (Group6_AutoMix-VLM_Report.{tex,pdf} and figures)
 ├── requirements.txt           # Dependencies
 └── README.md
 ```
