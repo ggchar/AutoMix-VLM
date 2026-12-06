@@ -76,8 +76,8 @@ flowchart TB
 
 ### 1. Installation
 ```bash
-# Clone the repository (use your GitHub token if accessing the private repository)
-git clone https://<GITHUB_TOKEN>@github.com/ggchar/AutoMix-VLM.git
+# Clone the repository
+git clone https://github.com/ggchar/AutoMix-VLM.git
 cd AutoMix-VLM
 pip install -r requirements.txt
 ```
@@ -142,6 +142,36 @@ python -m src.evaluation.make_component_configs
 python -m src.evaluation.run_automix --list
 python -m src.evaluation.run_automix --budgets 1.30 1.50 1.75 2.19 3.00
 ```
+
+### 5. One-Command & Modular CLI Reproduction (Local or Google Colab)
+
+To reproduce all paper experiments (FP16, Uniform INT8/INT4, Vision/Language INT4 ablations, and all 5 AutoMix budgets) with a single parameter `--num_samples` (outputs written to `outputs/reproduce_n<N>/` without overwriting `results/`):
+
+```bash
+# Fast end-to-end smoke test (5 questions per benchmark)
+python scripts/reproduce_all.py --num_samples 5
+
+# Full paper reproduction (400 questions per benchmark)
+python scripts/reproduce_all.py --num_samples 400
+```
+
+Or run each of the four pipeline stages independently:
+
+```bash
+# Stage 1: Sensitivity profiling (CUDA GPU; optional since sensitivity_lut_profiled.json is included)
+python scripts/run_profile.py --max_samples 200 --output outputs/profile/sensitivity_lut_profiled.json
+
+# Stage 2: Solve optimal mixed-precision config for a target budget in GiB (CPU, <1s)
+python scripts/run_allocate.py --budget 1.50 --output outputs/configs/smolvlm2_automix_1.5gib.json
+
+# Stage 3: Compress the base FP16 checkpoint using the solved config
+python scripts/run_compress.py --config outputs/configs/smolvlm2_automix_1.5gib.json --output_dir checkpoints/automix_1.50
+
+# Stage 4: Run inference on any FP16 or quantized checkpoint directory
+python scripts/run_infer.py --model_dir checkpoints/automix_1.50
+```
+
+For zero-setup cloud reproduction on a Tesla T4 GPU (no Google Drive required), open [`notebooks/reproduce_in_colab.ipynb`](notebooks/reproduce_in_colab.ipynb) in Google Colab.
 
 ---
 
@@ -290,7 +320,7 @@ $$
 - $M$: Total number of quantizable candidate modules ($M=332$).
 - $\mathcal{C}$: Candidate precision set containing $9$ configurations: $\text{FP16}$, $\text{INT8 } (G \in \{0, 128, 64, 32\})$, and $\text{INT4 } (G \in \{0, 128, 64, 32\})$.
 - $(b_i, G_i)$: Precision decision pair selected for module $i$, where each module must select exactly one option ($\sum_{c \in \mathcal{C}} x_{i,c} = 1$).
-- $\mathcal{B}_{\text{target}}$: User-specified memory budget. The goal is to keep peak GPU memory within this budget.
+- $\mathcal{B}_{\text{target}}$: User-specified static weight-memory budget (excluding activations and KV cache; peak GPU memory during inference is higher than $\mathcal{B}_{\text{target}}$).
 - $\text{Size}_i(b_i, G_i)$: Physical byte footprint of module $i$ under configuration $(b_i, G_i)$, including quantized weight tensor storage and grouping scale/zero-point metadata overhead.
 
 Because each layer selects exactly one candidate from $\mathcal{C}$, the Precision Allocator solves this once on CPU with dynamic programming. The result is the Optimal Precision Config: the assignment with the smallest total sensitivity error that still fits in $\mathcal{B}_{\text{target}}$.
@@ -312,8 +342,8 @@ All efficiency metrics are profiled on physical hardware (NVIDIA CUDA GPU, ≥12
 
 | Metric | Measurement Scope | Unit |
 |---|---|---|
-| **Peak VRAM** | Maximum physical GPU memory used while the model is loaded and generating | GB |
-| **Host RAM** | Peak host system RAM consumed during weight loading and inference | GB |
+| **Static VRAM** | GPU memory occupied by loaded model weights before generation | GiB |
+| **Peak VRAM** | Maximum physical GPU memory used while the model is loaded and generating | GiB |
 | **Time to First Token (TTFT)** | Latency from prompt ingestion through visual prefill to the first generated token | ms |
 | **Decoding Throughput** | Sustained autoregressive generation speed during text decoding | tokens/s |
 
@@ -340,6 +370,8 @@ AutoMix-VLM is benchmarked against three representative configurations:
 
 ```
 AutoMix-VLM/
+├── scripts/                   # Standalone CLI runners (4 stages + one-command reproduce_all.py)
+├── notebooks/                 # Google Colab reproduction notebook (reproduce_in_colab.ipynb)
 ├── src/                       # Implementation
 │   ├── constants.py           # Paths and constants
 │   ├── profiling/             # Sensitivity Profiler
