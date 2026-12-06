@@ -306,7 +306,7 @@ Each quantized linear layer stores only the packed weights, scales, zero-points,
 \label{sec:exp-setup}
 
 \textbf{Hardware and Software.}
-All accuracy and efficiency results in this section were measured on a single NVIDIA Tesla T4 (Turing, 16\,GB) on Google Colab, with PyTorch 2.14.1 (CUDA 13.0), Transformers 4.51.0, batch size 1, greedy decoding, and FP16 activations.
+All results in this section were measured on NVIDIA Tesla T4 GPUs (Turing, 16\,GB): the baselines, the component ablation, and AutoMix at 1.30\,GiB on Google Colab, and the other AutoMix budgets on Kaggle, with PyTorch 2.14.1 on Colab and 2.11.0 on Kaggle (both CUDA 13.0), Transformers 4.51.0, batch size 1, greedy decoding, and FP16 activations.
 The T4 is a Turing GPU, which GemLite does not support (Section~\ref{sec:compressor}), so it also tests our custom runtime on hardware where existing fused kernels are unavailable.
 
 \textbf{Benchmarks.}
@@ -424,6 +424,7 @@ Aggressive quantization therefore biases the model toward claiming plausible obj
   \centering
   \includegraphics[width=\linewidth]{figures/fig_accuracy_memory.png}
   \caption{\textbf{Accuracy vs.\ Static Weight Memory.}
+  Filled markers are the uniform and component baselines; hollow markers on dashed lines are the five AutoMix-VLM configurations (Section~\ref{sec:exp-automix}).
   The vision encoder can be quantized to INT4 at almost no accuracy cost, while quantizing the language decoder causes most of the loss of uniform INT4.}
   \label{fig:accuracy-memory}
 \end{figure}
@@ -465,39 +466,54 @@ Because of this interaction, the per-GiB costs above, measured from FP16, may di
     Config & Static & Peak & Acc. & Acc. & Yes \\
     \midrule
     Uniform INT4   & 1.193 & 1.57 & 58.25 & 72.00 & 0.730 \\
-    AutoMix 1.30   & 1.303 & 1.66 & 62.08 & 76.25 & 0.665 \\
-    AutoMix 1.50   & 1.506 & 1.86 & 64.42 & 78.50 & 0.635 \\
-    AutoMix 1.75   & 1.758 & 2.10 & 66.92 & 80.25 & 0.610 \\
+    AutoMix 1.30   & 1.307 & 1.68 & 70.00 & 84.00 & 0.465 \\
+    AutoMix 1.50   & 1.510 & 1.89 & 73.00 & 84.50 & 0.450 \\
+    AutoMix 1.75   & 1.761 & 2.14 & 73.58 & 83.00 & 0.420 \\
     Uniform INT8   & 2.205 & 2.50 & 74.58 & 85.50 & 0.495 \\
-    AutoMix 2.19   & 2.202 & 2.50 & 74.50 & 85.75 & 0.492 \\
-    AutoMix 3.00   & 3.010 & 3.34 & 74.83 & 85.50 & 0.500 \\
+    AutoMix 2.19   & 2.203 & 2.57 & 74.67 & 85.25 & 0.492 \\
+    AutoMix 3.00   & 3.007 & 3.38 & 74.83 & 85.75 & 0.497 \\
     FP16           & 4.195 & 4.53 & 74.75 & 85.50 & 0.495 \\
     \bottomrule
   \end{tabular}
   \caption{\textbf{AutoMix-VLM at the Evaluation Budgets.}
   Rows are ordered by memory, and AutoMix rows are labeled by weight budget in GiB (Table~\ref{tab:allocator}).
-  Measured on the Tesla T4 with the protocol of Section~\ref{sec:exp-setup}, on the same questions as Table~\ref{tab:baselines}.}
+  All rows use the same questions as Table~\ref{tab:baselines}.
+  AutoMix 1.30 was measured on the Colab T4 and the other budgets on a Kaggle T4, so we compare memory and accuracy across rows but not latency.}
   \label{tab:automix}
 \end{table}
 
 \subsection{AutoMix-VLM at the Evaluation Budgets}
 \label{sec:exp-automix}
 
-Table~\ref{tab:automix} evaluates the configurations that the allocator produced at the five budgets of Table~\ref{tab:allocator}, alongside the uniform baselines at nearly the same memory.
+Table~\ref{tab:automix} evaluates the configurations that the allocator produced at the five budgets of Table~\ref{tab:allocator}, together with the uniform baselines at nearly the same memory, and Figure~\ref{fig:accuracy-memory} places them on the accuracy--memory plane.
+Measured static memory again matches the memory model to within 0.014\,GiB at every budget.
 The uniform and component configurations do not use the Sensitivity Table, so the calibration data cannot affect them.
-For the AutoMix configurations, 7 of the 800 evaluation questions also appear among the 100 calibration examples of Section~\ref{sec:profiling}, and excluding them changes no comparison by more than 0.41 points.
+For AutoMix, 4 of the 400 TextVQA questions and at most 2 of the 400 POPE questions were also calibration examples (Section~\ref{sec:profiling}); removing them changes no number in Table~\ref{tab:automix} by more than 0.4 points and no conclusion below.
 
-\textbf{H1: Gain over Uniform INT4 at 1.30\,GiB.}
-For 0.11\,GiB more memory, AutoMix changes TextVQA accuracy by $+3.83$ points [$+1.42$, $+6.25$] and POPE accuracy by $+4.25$ points [$+1.75$, $+6.75$] relative to uniform INT4, and moves the yes-ratio from 0.730 to 0.665.
-H1 holds: the $66.5\%$ NMSE reduction turns into a significant accuracy gain on both benchmarks, although AutoMix at 1.30\,GiB still trails FP16 by 12.67 TextVQA points.
+\textbf{Large Gain over Uniform INT4.}
+At 1.30\,GiB, only 0.11\,GiB above uniform INT4, AutoMix improves TextVQA by 11.75 points ($[+7.50, +16.00]$) and POPE by 12.00 points ($[+7.00, +17.00]$), recovering 71\% and 89\% of the accuracy that uniform INT4 loses.
+It also removes the hallucination bias of uniform INT4: false \emph{yes} answers fall from 102 to 25, below the 28 of FP16, and the yes-ratio returns from 0.730 to 0.465.
+The 66.5\% NMSE reduction of Table~\ref{tab:allocator} therefore turns into a large end-to-end gain.
+At this budget, AutoMix still trails FP16 by 4.75 TextVQA points ($[-8.33, -1.17]$), while its POPE accuracy is within noise of FP16 ($-1.50$, $[-4.00, +1.00]$).
 
-\textbf{H2: Parity with Uniform INT8 at 2.19\,GiB.}
-At the same memory as uniform INT8, AutoMix changes TextVQA by $-0.08$ points [$-1.17$, $+1.00$] and POPE by $+0.25$ points [$-0.75$, $+1.25$].
-Both intervals contain zero, so the difference is within noise, as expected since uniform INT8 already matches FP16.
+\textbf{Parity with Uniform INT8.}
+At 2.19\,GiB, AutoMix matches uniform INT8 at the same memory: TextVQA changes by $+0.08$ points ($[-1.25, +1.50]$) and POPE by $-0.25$ points ($[-0.75, 0.00]$).
+The 33\% NMSE reduction at this budget has no measurable effect, because uniform INT8 already matches FP16 (Section~\ref{sec:exp-baselines}).
+At 3.00\,GiB, AutoMix is likewise indistinguishable from FP16.
 
-\textbf{H3: Vision-First Allocation.}
-Between 1.30 and 1.75\,GiB, accuracy rises from 62.08 to 66.92 on TextVQA while the allocator spends most of the added memory on the vision encoder (Figure~\ref{fig:bits_by_component}).
-Because quantizing the entire vision encoder to INT4 costs only 0.92 TextVQA points (Section~\ref{sec:exp-component}), the vision upgrades can recover at most about that much, so most of the 4.84-point rise must come from the decoder layers that the allocator moves to finer group sizes; this suggests that summed per-layer NMSE over-weights the vision encoder relative to its end-to-end effect.
+\textbf{Near-FP16 Accuracy from 1.5\,GiB.}
+From 1.50\,GiB upward, no AutoMix configuration differs significantly from FP16 on either benchmark, and every difference is within 2.5 points.
+At 1.50\,GiB, AutoMix uses 32\% less static memory and 25\% less peak memory than uniform INT8 (1.510 vs.\ 2.205\,GiB and 1.89 vs.\ 2.50\,GiB), and its accuracy differences from uniform INT8 are not significant (TextVQA $-1.58$, $[-4.42, +1.17]$; POPE $-1.00$, $[-3.25, +1.25]$).
+Below 2\,GiB, the remaining POPE errors are mostly missed objects rather than hallucinated ones: recall falls to 0.75--0.81 while precision rises to 0.87--0.89, so the yes-ratio drops slightly below 0.50.
+
+\textbf{Vision-First Allocation.}
+Our results do not show that the vision-first allocation wastes memory.
+Between 1.30 and 1.50\,GiB, the number of INT8 layers grows by 94 in the vision encoder and by 27 in the decoder, and TextVQA rises by 3.0 points ($[-0.42, +6.42]$).
+This gain is larger than the entire 0.92-point cost of quantizing the vision encoder while the decoder stays in FP16 (Section~\ref{sec:exp-component}), although its interval includes zero.
+This is consistent with the non-additivity in Section~\ref{sec:exp-component}: once the decoder is also quantized, vision precision matters more than its FP16-referenced cost suggests, so the per-GiB comparison of Section~\ref{sec:exp-component} does not carry over to low budgets.
+The allocated configurations also dominate both component-level splits.
+At 1.75\,GiB, AutoMix beats language-only INT4 (1.948\,GiB) by 8.25 TextVQA points ($[+4.33, +12.08]$) and 11.75 POPE points ($[+6.25, +17.25]$) while using less memory, and it is statistically indistinguishable from vision-only INT4 (TextVQA $-0.25$, $[-3.58, +3.00]$; POPE $-2.75$, $[-5.50, 0.00]$) with less than half its memory (1.761 vs.\ 3.612\,GiB).
+The remaining 4.75-point TextVQA gap at 1.30\,GiB bounds what a better sensitivity score could add at the lowest budget.
 
 %%%%%%%%% 5. DISCUSSION AND LIMITATIONS
 \section{Discussion and Limitations}
