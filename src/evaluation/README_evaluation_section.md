@@ -32,12 +32,11 @@ python -m src.evaluation.run_automix --budgets 1.30 1.50    # run your share (de
 python -m src.evaluation.automix_table --calib_ids calib_ids.json   # Table 4 rows, paired CIs, calibration overlap
 ```
 
-Summary table, report numbers, and figures:
+Summary table, report numbers, and unit tests:
 
 ```bash
 python -m src.evaluation.summarize                       # markdown table of results/*.json
-python scripts/report_figures/compute.py results nums.json
-python scripts/report_figures/figures.py nums.json figures
+python -m src.evaluation.automix_table                   # Table 4 rows and paired bootstrap 95% CIs
 python -m pytest tests/test_eval_metrics.py              # scoring unit tests (no GPU)
 ```
 

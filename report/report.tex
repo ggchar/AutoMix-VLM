@@ -26,7 +26,8 @@
 \author{
 Chao Li \qquad Gabriel Alvarez \qquad Dylan Palmer \qquad Brandon Cuevas\\
 \vspace{2pt}\\
-CAP 6411 Computer Vision Systems, Fall 2026 (Topic 6)
+CAP 6411 Computer Vision Systems, Fall 2026, Group 6 (Topic 6)\\
+\url{https://github.com/ggchar/AutoMix-VLM}
 }
 
 \maketitle
@@ -34,21 +35,14 @@ CAP 6411 Computer Vision Systems, Fall 2026 (Topic 6)
 
 %%%%%%%%% ABSTRACT
 \begin{abstract}
-Running vision-language models (VLMs) on edge devices requires compressing them to fit in limited memory. Uniform post-training quantization gives every layer the same bit-width, even though layers differ widely in how much error quantization introduces. We present AutoMix-VLM, which is a pipeline that automatically assigns each linear layer of a VLM its own bit-width and group size under a given weight-memory budget. AutoMix-VLM measures the normalized output error of every layer under each candidate precision on $100$ calibration examples and then selects the configuration with the smallest total error by solving a multiple-choice knapsack problem exactly with dynamic programming. A custom PyTorch runtime executes any mix of FP16, INT8, and INT4 layers with per-channel or per-group quantization. On \texttt{SmolVLM2-2.2B-Instruct}, the allocator reduces total reconstruction error by $66.5\%$ compared with uniform INT4 while using only $0.11$\,GiB more memory. On a Tesla T4, uniform INT8 reduces weight memory by $47\%$ with no measurable accuracy loss, whereas uniform INT4 saves $72\%$ but loses $16.5$ points on TextVQA and gives $3.6\times$ as many hallucinated objects on POPE. A component ablation shows that the language decoder, not the vision encoder, causes most of this loss and all of the added hallucination, and that the losses of separate components are not additive.
-\emph{[Placeholder: one sentence on AutoMix end-to-end accuracy at $1.30$\,GiB vs.\ uniform INT4 and at $2.19$\,GiB vs.\ uniform INT8.]}
+Deploying vision-language models (VLMs) on edge devices requires tight memory compression, yet uniform post-training quantization assigns every layer the same bit-width despite wide sensitivity differences across layers. We present AutoMix-VLM, an automated four-stage pipeline that selects a bit-width and group size for each linear layer under a target weight-memory budget. AutoMix-VLM profiles layer-wise normalized output error across all $332$ linear layers, solves a multiple-choice knapsack problem exactly via dynamic programming in under a second, and executes arbitrary FP16, INT8, and INT4 per-channel and per-group mixes through a custom block-wise PyTorch runtime. On \texttt{SmolVLM2-2.2B-Instruct} on a Tesla T4, uniform INT4 saves $72\%$ static weight memory but loses $16.5$ points on TextVQA and $13.5$ points on POPE, with $3.6\times$ as many false \emph{yes} object hallucinations driven primarily by the language decoder. At $1.30$\,GiB ($0.11$\,GiB above uniform INT4), AutoMix-VLM gains $11.75$ TextVQA points and $12.00$ POPE points while cutting false \emph{yes} answers from $102$ to $25$. From $1.50$\,GiB upward, it uses $32\%$ less static memory than uniform INT8 and matches FP16 within statistical noise on both benchmarks.
 \end{abstract}
 
 %%%%%%%%% 1. INTRODUCTION
 \section{Introduction}
 \label{sec:intro}
 
-Vision-Language Models (VLMs) are widely used across multimodal reasoning, document understanding, and visual question answering~\cite{smolvlm22025}. In practice, however, most VLM deployments rely on remote cloud servers, which causes three main problems:
-\begin{enumerate}
-    \item \textbf{Privacy:} User images and personal data must be transmitted to a remote server for processing.
-    \item \textbf{Latency:} Network round trips increase response time on every query, which is a problem for latency-sensitive applications such as robot control.
-    \item \textbf{Cost:} Repeated data transfer and cloud GPU inference create ongoing service costs.
-\end{enumerate}
-Running the model directly on an edge device avoids these three issues.
+Deploying Vision-Language Models (VLMs)~\cite{smolvlm22025} on remote cloud servers creates privacy risks from transmitting user images, adds network latency that hurts interactive tasks such as robot control, and incurs ongoing inference costs. Running the model directly on an edge device avoids all three.
 
 However, placing a multimodal model on an edge device requires substantial memory, and device memory capacity has grown much more slowly than model size~\cite{gholami2024ai}. Figure~\ref{fig:memory_gap} compares the memory of flagship iPhones against the median FP16 footprint of open-weight multimodal models~\cite{epochai2025}. Over the past five years, multimodal models grew by roughly a thousand times, whereas iPhone memory only doubled. To put the model on the device, we need to compress the model so that it fits in that memory.
 
@@ -62,14 +56,7 @@ However, placing a multimodal model on an edge device requires substantial memor
 To compress a pretrained model immediately without retraining, we use post-training quantization (PTQ)~\cite{frantar2022gptq,lin2024awq}. The common approach is \emph{uniform quantization}, which assigns the same number of bits to every layer. Because different layers have different output errors when quantized, we let each layer choose its own bit-width. Inside each layer, we apply \emph{per-group quantization}, which allows each group of weights to have its own scale and its own zero-point for finer quantization granularity. Our objective is to minimize the total reconstruction mean squared error so that downstream accuracy does not drop too much~\cite{nagel2020adaround}, and our system finds the optimal mixed-precision configuration automatically for a given GPU memory budget.
 
 \textbf{Quantization Scope.}
-In this project, we study \texttt{SmolVLM2-2.2B-Instruct}~\cite{smolvlm22025}. Figure~\ref{fig:memory_pie} shows the peak GPU memory breakdown of the original FP16 model during inference. The linear weights take about $86\%$ of the memory, and the activations take about $3\%$. Since the activations take only a small part of the memory and are sensitive to quantization error, we quantize the linear weights only.
-
-\begin{figure}[t]
-    \centering
-    \includegraphics[width=0.88\linewidth]{figures/smolvlm2_fp16_memory_pie.png}
-    \caption{\textbf{Peak GPU Memory Breakdown of Uncompressed \texttt{SmolVLM2-2.2B-Instruct}.}}
-    \label{fig:memory_pie}
-\end{figure}
+In this project, we study \texttt{SmolVLM2-2.2B-Instruct}~\cite{smolvlm22025}. Profiling peak GPU memory during FP16 inference shows that linear weights account for about $86\%$ of the total, activations for about $3\%$, and other components (non-linear parameters and runtime buffers) for the remaining $11\%$. Since the activations take only a small part of the memory and are sensitive to quantization error, we quantize the linear weights only.
 
 %%%%%%%%% 2. RELATED WORK
 \section{Related Work}
@@ -79,11 +66,11 @@ In this project, we study \texttt{SmolVLM2-2.2B-Instruct}~\cite{smolvlm22025}. F
 Post-training quantization converts pretrained floating-point weights into low-bit integer representations without retraining. For large language models, weight-only per-group quantization methods such as GPTQ~\cite{frantar2022gptq} and AWQ~\cite{lin2024awq} reduce quantization error using second-order Hessian compensation or activation-aware channel scaling. Extending post-training quantization to vision-language models, MBQ~\cite{li2025mbq} and VLM-PTQ~\cite{vlmpte2024} account for sensitivity differences between visual and textual tokens during calibration. These methods apply a uniform bit-width and a fixed group size across all layers.
 
 \textbf{Automated Mixed-Precision Allocation.}
-Mixed-precision methods assign different bit-widths to different layers according to their sensitivity under a memory budget. HAWQ-V2~\cite{dong2020hawqv2} estimates layer sensitivity using second-order Hessian traces, whereas AdaRound~\cite{nagel2020adaround} proves that layer output reconstruction mean squared error serves as a tractable second-order proxy for task loss degradation. Given per-layer sensitivity scores, Chen et al.~\cite{chen2021towards} formulate layer-wise bit-width assignment under a resource constraint as a Multiple-Choice Knapsack Problem (MCKP), and MABA~\cite{zhang2026maba} applies constrained mixed-precision bit allocation to vision-language models. Following this direction, AutoMix-VLM measures layer sensitivity via normalized mean squared error (NMSE) on a calibration batch and uses MCKP to jointly select the bit-width and group size for each linear layer.
+Mixed-precision methods assign different bit-widths to different layers according to their sensitivity under a memory budget. HAWQ-V2~\cite{dong2020hawqv2} estimates layer sensitivity using second-order Hessian traces, whereas AdaRound~\cite{nagel2020adaround} proves that layer output reconstruction mean squared error is a tractable second-order proxy for task loss degradation. Given per-layer sensitivity scores, Chen et al.~\cite{chen2021towards} formulate layer-wise bit-width assignment under a resource constraint as a Multiple-Choice Knapsack Problem (MCKP), and MABA~\cite{zhang2026maba} applies constrained mixed-precision bit allocation to vision-language models. Following this direction, AutoMix-VLM measures layer sensitivity via normalized mean squared error (NMSE) on a calibration batch and uses MCKP to jointly select the bit-width and group size for each linear layer.
 
 \begin{figure}[t]
     \centering
-    \includegraphics[width=0.92\linewidth]{figures/pipeline_flowchart_classic_named.png}
+    \includegraphics[width=0.82\linewidth]{figures/pipeline_flowchart_classic_named.png}
     \caption{\textbf{The Four-Stage AutoMix-VLM Pipeline.}}
     \label{fig:pipeline}
 \end{figure}
@@ -95,13 +82,7 @@ Mixed-precision methods assign different bit-widths to different layers accordin
 \subsection{System Pipeline}
 \label{sec:pipeline}
 
-Figure~\ref{fig:pipeline} shows the four stages of the AutoMix-VLM pipeline:
-\begin{enumerate}
-    \item \textbf{Sensitivity Profiler:} Runs the original FP16 model on a small batch of calibration data. For each linear layer, it measures the sensitivity under different bit-widths and group sizes and builds a \emph{Sensitivity Table}.
-    \item \textbf{Precision Allocator:} Takes the Sensitivity Table and a GPU memory budget as inputs to compute the \emph{Optimal Precision Config}.
-    \item \textbf{Model Compressor:} Uses the Optimal Precision Config and the original model to generate the \emph{Quantized Model}.
-    \item \textbf{Inference Engine:} Runs the compressed model directly for vision-language tasks and downstream evaluation.
-\end{enumerate}
+Figure~\ref{fig:pipeline} shows the four-stage AutoMix-VLM pipeline. First, the \textbf{Sensitivity Profiler} runs the FP16 model on calibration data to measure each linear layer's error across candidate bit-widths and group sizes, producing a \emph{Sensitivity Table}. Next, the \textbf{Precision Allocator} combines that table with a target GPU memory budget to compute an \emph{Optimal Precision Config}. The \textbf{Model Compressor} then exports a packed \emph{Quantized Model}, which the \textbf{Inference Engine} executes directly for vision-language tasks and downstream evaluation.
 
 \subsection{Layer Sensitivity Profiling}
 \label{sec:profiling}
@@ -166,12 +147,9 @@ of $10^{-8}$). Profiling stops when this change is at most $0.20\%$
 for five consecutive batches, or at the $200$-example limit.
 The criterion was met after $100$ examples ($50$ TextVQA and $50$
 POPE), with a final macro-relative change of $0.0892\%$.
-The resulting \texttt{sensitivity\_lut\_profiled.json} contains
-measured sensitivities and storage sizes for all feasible choices;
-$162$ unsupported group-size configurations retain the template's
-$10^6$ penalty and are excluded from allocation. We verified that
-all $332$ layers, $2{,}494$ measured low-bit candidates, and their
-metadata and byte sizes match the original sensitivity-table schema.
+The resulting sensitivity table records measured NMSE and storage
+sizes for all $2{,}494$ feasible low-bit candidates across the $332$
+layers, excluding the $162$ unsupported group-size configurations.
 
 \subsection{Precision Allocator}
 \label{sec:mckp}
@@ -261,16 +239,8 @@ Figure~\ref{fig:bits_by_component} shows that the allocator upgrades the vision 
 \subsection{Model Compressor and Runtime Inference}
 \label{sec:compressor}
 
-The Model Compressor converts the original FP16 model into a quantized model according to the Optimal Precision Config.
-
 \textbf{Existing Fused Kernels.}
-High-performance low-bit inference libraries typically rely on custom fused CUDA kernels that dequantize weights inside GPU registers during matrix multiplication. However, existing low-bit fused kernels cannot fully support our mixed-precision configurations:
-\begin{enumerate}
-    \item \textbf{TorchAO:} Supports fixed group sizes only and lacks per-channel INT4 quantization.
-    \item \textbf{GemLite:} Requires input dimensions to be divisible by $32$ and lacks Turing GPU support.
-    \item \textbf{ExLlamaV2:} Supports 4-bit weights only and lacks 8-bit per-group quantization.
-\end{enumerate}
-Therefore, we need a custom implementation to support all configurations.
+Existing fused CUDA kernels cannot cover all of our mixed-precision configurations: TorchAO supports only fixed group sizes and lacks per-channel INT4, GemLite requires input dimensions divisible by $32$ and lacks Turing GPU support, and ExLlamaV2 supports only 4-bit weights without 8-bit per-group quantization. We therefore implement a custom PyTorch quantization and runtime path.
 
 \textbf{Asymmetric Min-Max Group Quantization.}
 We use asymmetric min-max quantization for both 8-bit and 4-bit layers along the input dimension $d_{\text{in}}$. For a weight matrix $\mathbf{W} \in \mathbb{R}^{d_{\text{out}} \times d_{\text{in}}}$, each output channel is divided into $N_g = d_{\text{in}} / L$ groups of length $L$, where $L = d_{\text{in}}$ for per-channel quantization and $L = G$ for group quantization with group size $G$. Let $\mathbf{w}_{\min}$ and $\mathbf{w}_{\max}$ be the minimum and maximum values in each group, and let $q_{\max} = 2^b - 1$ for bit-width $b \in \{4, 8\}$. We compute the 16-bit scale $\mathbf{s}$, the 8-bit zero-point $\mathbf{z}$, and the quantized weight $\mathbf{q}$ by
@@ -296,7 +266,7 @@ For 8-bit layers, each quantized weight takes one byte. For 4-bit layers, we pac
 \end{equation}
 
 \textbf{Block-Wise Runtime Dequantization.}
-Each quantized linear layer stores only the packed weights, scales, zero-points, and optional bias in GPU memory. During the forward pass, we dequantize one block of output channels at a time into FP16, compute the matrix multiplication for that block, and free the temporary weights right away to avoid memory spikes.
+Each quantized linear layer stores only packed weights, scales, zero-points, and optional bias in GPU memory. During the forward pass, we dequantize $1{,}024$ output channels at a time into FP16, compute that block's matrix multiplication, and immediately free the buffer. This caps temporary FP16 weights at $4.0$\,MiB on the $49{,}280\times 2{,}048$ language-model head (vs.\ $192.5$\,MiB whole) and at most $20.3$\,MiB on the $10{,}368$-wide connector.
 
 %%%%%%%%% 4. EXPERIMENTS
 \section{Experiments}
@@ -306,7 +276,7 @@ Each quantized linear layer stores only the packed weights, scales, zero-points,
 \label{sec:exp-setup}
 
 \textbf{Hardware and Software.}
-All results in this section were measured on NVIDIA Tesla T4 GPUs (Turing, 16\,GB): the baselines, the component ablation, and AutoMix at 1.30\,GiB on Google Colab, and the other AutoMix budgets on Kaggle, with PyTorch 2.14.1 on Colab and 2.11.0 on Kaggle (both CUDA 13.0), Transformers 4.51.0, batch size 1, greedy decoding, and FP16 activations.
+All results in this section were measured on NVIDIA Tesla T4 GPUs (Turing, 16\,GB) on Google Colab, with PyTorch 2.14.1 for the baselines, component ablation, and AutoMix at 1.30\,GiB and PyTorch 2.11.0 for AutoMix at 1.50, 1.75, 2.19, and 3.00\,GiB (both CUDA 13.0, across two Colab runtime images), Transformers 4.51.0, batch size 1, greedy decoding, and FP16 activations.
 The T4 is a Turing GPU, which GemLite does not support (Section~\ref{sec:compressor}), so it also tests our custom runtime on hardware where existing fused kernels are unavailable.
 
 \textbf{Benchmarks.}
@@ -478,7 +448,7 @@ Because of this interaction, the per-GiB costs above, measured from FP16, may di
   \caption{\textbf{AutoMix-VLM at the Evaluation Budgets.}
   Rows are ordered by memory, and AutoMix rows are labeled by weight budget in GiB (Table~\ref{tab:allocator}).
   All rows use the same questions as Table~\ref{tab:baselines}.
-  AutoMix 1.30 was measured on the Colab T4 and the other budgets on a Kaggle T4, so we compare memory and accuracy across rows but not latency.}
+  Because the rows span two Colab T4 runtime images (PyTorch 2.14.1 vs.\ 2.11.0), we compare memory and accuracy across rows rather than latency.}
   \label{tab:automix}
 \end{table}
 
@@ -519,19 +489,23 @@ The remaining 4.75-point TextVQA gap at 1.30\,GiB bounds what a better sensitivi
 \section{Discussion and Limitations}
 \label{sec:limitations}
 
+\textbf{Priority of Value Projections.}
+Attention value projections (\texttt{v\_proj}) have the highest per-channel INT4 NMSE in both components: $0.0420$ in the decoder ($5.0$--$7.6\times$ \texttt{q\_proj}/\texttt{k\_proj}, and nearly $2\times$ \texttt{down\_proj} at one-quarter its size) and $0.0178$ in the vision encoder ($2.2$--$3.1\times$ other vision attention layers). Consequently, $40$ of the $44$ INT8 layers at $1.30$\,GiB ($91\%$, including all $16$ upgraded decoder layers) are \texttt{v\_proj}; by $1.50$\,GiB, every \texttt{v\_proj} ($27/27$ vision, $24/24$ decoder) is INT8 while all $72$ decoder MLPs remain INT4.
+
 \textbf{Cross-Layer Error Compounding.}
-Our objective is only a proxy. It estimates each layer's error using clean FP16 inputs and then adds those errors as if they were independent. This means that it cannot capture errors that compound across layers or across generated tokens, effects which are strongest in the autoregressive decoder. The end-to-end results in Section~\ref{sec:experiments} are the real test of whether the allocator's preference for the vision encoder actually pays off. If it does not, the solver itself does not need to change: a sensitivity score that better tracks end-to-end damage can be plugged into the same MCKP.
+Our objective estimates each layer's error on clean FP16 inputs and sums those errors as if independent. It therefore misses errors that compound across layers or generated tokens, especially in the autoregressive decoder, consistent with the non-additive component losses (Section~\ref{sec:exp-component}) and the $4.75$-point TextVQA gap at $1.30$\,GiB (Section~\ref{sec:exp-automix}). Because the solver is decoupled from the sensitivity metric, a compounding-aware score can replace per-layer NMSE in the same MCKP formulation.
 
 \textbf{Inference Speed Overhead.}
-Our custom PyTorch implementation supports all bit-widths and group sizes, enabling flexible mixed-precision configurations across all layers. However, unpacking and dequantizing weights into temporary FP16 blocks during each forward pass slows down inference compared to fused CUDA kernels. Writing a custom fused CUDA kernel that supports all of our mixed-precision configurations would remove this speed overhead.
+Because our custom PyTorch runtime unpacks and dequantizes weights into temporary FP16 blocks during every forward pass, autoregressive decoding is $3.9$--$14.6\times$ slower than FP16 (Table~\ref{tab:latency}). Writing a custom fused CUDA kernel that supports all of our mixed-precision formats would remove this overhead.
+
+\textbf{Orthogonality and Scope.}
+AutoMix-VLM optimizes bit-width and group-size allocation over min-max quantization; weight-transform PTQ methods such as GPTQ~\cite{frantar2022gptq}, AWQ~\cite{lin2024awq}, and MBQ~\cite{li2025mbq} are orthogonal and can replace the base quantizer inside the same MCKP solver. Our evaluation covers one $2.2$B VLM on TextVQA and POPE; cross-task sensitivity transfer and $7$B+ scaling remain future work.
 
 %%%%%%%%% 6. CONCLUSION
 \section{Conclusion}
 \label{sec:conclusion}
 
-We presented AutoMix-VLM, a pipeline that profiles the quantization sensitivity of every linear layer, assigns each layer a bit-width and group size under a weight-memory budget by solving a multiple-choice knapsack problem exactly, and runs any resulting mix of FP16, INT8, and INT4 layers with a custom PyTorch runtime. On \texttt{SmolVLM2-2.2B-Instruct}, the allocator reduces total reconstruction error by $66.5\%$ at only $0.11$\,GiB above uniform INT4. Our measurements show that uniform INT8 costs no measurable accuracy, while uniform INT4 loses $16.5$ points on TextVQA and makes the model claim absent objects far more often, and that the language decoder, not the vision encoder, causes most of this damage.
-\emph{[Placeholder: one or two sentences on whether AutoMix beats uniform INT4 at $1.30$\,GiB and matches uniform INT8 at $2.19$\,GiB end to end.]}
-Two directions follow from these results. First, a sensitivity score that tracks end-to-end damage better than summed per-layer NMSE, especially for the decoder, can be plugged into the same solver without changing it. Second, a fused kernel that supports all of our mixed-precision formats would remove the $3.9$--$14.6\times$ decoding overhead of runtime dequantization.
+We presented AutoMix-VLM, an automated mixed-precision PTQ system combining layer-wise NMSE profiling, exact MCKP allocation, and block-wise low-bit execution. Across every evaluated budget on \texttt{SmolVLM2-2.2B-Instruct}, measured static memory matches our storage model within $0.014$\,GiB. Adding just $0.11$\,GiB above uniform INT4 recovers $71\%$ of its TextVQA loss and $89\%$ of its POPE loss while eliminating its decoder-driven hallucination bias. From $1.50$\,GiB onward, AutoMix-VLM outperforms both component-level INT4 splits, stays statistically indistinguishable from FP16, and cuts peak memory by $25\%$ relative to uniform INT8. Future work centers on the two bottlenecks in Section~\ref{sec:limitations}: compounding-aware sensitivity metrics and fused mixed-precision CUDA kernels.
 
 
 %%%%%%%%% CONTRIBUTION STATEMENT
@@ -548,7 +522,13 @@ Two directions follow from these results. First, a sensitivity score that tracks
 %%%%%%%%% GENAI DISCLOSURE
 \section*{GenAI Disclosure}
 
-Generative AI assistants were used during this project to assist with code debugging, plotting and utility script generation, LaTeX typesetting, and grammatical polishing of the manuscript. All system architecture decisions, quantization and optimization algorithms, experimental evaluations, and reported hardware measurements were executed and verified by the authors.
+\textbf{Chao Li:} Used Google Antigravity during Fall 2026 to help generate code under the author-designed pipeline, module interfaces, and quantization and runtime logic, as well as to assist with LaTeX formatting and English polishing. All AI-assisted code and text were reviewed, tested, and verified by the author.
+
+\textbf{Gabriel Alvarez:} \emph{[Placeholder: specify any GenAI tools used and their scope, or state that none were used.]}
+
+\textbf{Dylan Palmer:} \emph{[Placeholder: specify any GenAI tools used and their scope, or state that none were used.]}
+
+\textbf{Brandon Cuevas:} \emph{[Placeholder: specify any GenAI tools used and their scope, or state that none were used.]}
 
 %%%%%%%%% REFERENCES
 {\small
