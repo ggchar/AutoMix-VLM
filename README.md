@@ -111,6 +111,38 @@ Or run the end-to-end quantization and inference example script:
 python src/examples/quickstart_quantization.py
 ```
 
+### 4. Solve Optimal Budgets & Reproduce Evaluation Results
+
+Solve the Multiple-Choice Knapsack Problem (Stage 2) on CPU using the profiled sensitivity table:
+
+```bash
+python src/solver/run_solver.py solve \
+  --lut sensitivity_data/sensitivity_lut_profiled.json \
+  --budgets 1.3 1.5 1.75 2.19 3.0
+```
+
+Inspect all precomputed Tesla T4 results in `results/` and regenerate the report summary tables and paired bootstrap 95% confidence intervals (no GPU required):
+
+```bash
+python -m src.evaluation.summarize
+python -m src.evaluation.automix_table
+python -m pytest tests/test_eval_metrics.py tests/test_solver.py
+```
+
+Re-run full GPU evaluation on TextVQA (400), POPE adversarial (400), and the memory/latency probe (CUDA GPU required):
+
+```bash
+# Evaluate a single checkpoint (e.g., FP16 baseline)
+python -m src.evaluation.run_eval --model_dir checkpoints/SmolVLM2-2.2B-Instruct --tag fp16
+
+# Generate component ablation configs (vision-only and language-only INT4)
+python -m src.evaluation.make_component_configs
+
+# Compress and evaluate all five AutoMix-VLM budgets
+python -m src.evaluation.run_automix --list
+python -m src.evaluation.run_automix --budgets 1.30 1.50 1.75 2.19 3.00
+```
+
 ---
 
 ## 3. Component Deep Dive
@@ -311,22 +343,26 @@ AutoMix-VLM/
 ├── src/                       # Implementation
 │   ├── constants.py           # Paths and constants
 │   ├── profiling/             # Sensitivity Profiler
-│   ├── solver/                # Precision Allocator
+│   ├── solver/                # Precision Allocator (MCKP DP solver)
 │   ├── quantization/          # Model Compressor and packed weight format
+│   ├── evaluation/            # Downstream (TextVQA, POPE) and hardware/memory evaluation
 │   ├── dataloader/            # Dataset loaders
 │   ├── models/                # Model loader
-│   └── examples/              # Quickstart
+│   └── examples/              # Quickstart scripts and notebook
 ├── model_info/                # Layer inventory
 │   └── module_inventory.json  # 332 linear layers
 ├── quantization_configs/      # Precision configs
 │   ├── precision_config_template.json  # FP16 baseline and format template
 │   ├── smolvlm2_uniform_int4.json      # Uniform INT4
-│   └── smolvlm2_uniform_int8.json      # Uniform INT8
+│   ├── smolvlm2_uniform_int8.json      # Uniform INT8
+│   └── smolvlm2_automix_*.json         # Optimal AutoMix configs (1.3, 1.5, 1.75, 2.19, 3 GiB)
 ├── sensitivity_data/          # Sensitivity Tables
 │   ├── sensitivity_data_template.json  # Empty table
 │   └── sensitivity_lut_profiled.json   # Profiled sensitivity table
+├── results/                   # Raw Tesla T4 evaluation JSONs and per-sample JSONL logs
+├── tests/                     # Unit tests (solver and evaluation metrics)
 ├── proposal/                  # Project proposal
-├── report/                    # Final project report
+├── report/                    # Final project report (LaTeX source, figures, PDF)
 ├── docs/                      # Course documents
 ├── requirements.txt           # Dependencies
 └── README.md
